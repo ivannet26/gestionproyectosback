@@ -28,6 +28,7 @@ class MyWorkTests(unittest.TestCase):
         self.fixture.setUp()
         self.worker = self.fixture.worker
         self.admin = self.fixture.admin
+        Tema.objects.create(id=6, color="#737373", icono="star")
         self.project = self.fixture.assigned_project()
         self.hidden_project = self.fixture.project()
         self.today = self.fixture.today
@@ -94,6 +95,7 @@ class MyWorkTests(unittest.TestCase):
         overdue_item = summary["priority_tasks"][0]
         self.assertEqual(overdue_item["project_id"], self.project.pk)
         self.assertEqual(overdue_item["state_category"], "not_started")
+        self.assertEqual(overdue_item["state_tema"], {"id": 6, "color": "#737373", "icono": "star"})
         self.assertEqual(overdue_item["priority_name"], "Urgente")
         self.assertTrue(overdue_item["overdue"])
         self.assertEqual(overdue_item["responsible_name"], "Nombre sintético worker")

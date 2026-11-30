@@ -16,8 +16,6 @@ from .statuses import catalog_states
 PRIORITY_NAMES = {1: "Urgente", 2: "Alta", 3: "Normal", 4: "Baja"}
 FINISHED_CATEGORIES = ("done", "closed")
 RECENT_LIMIT = 5
-
-# Cache simple de state_index por sesión para evitar consultas repetidas a ProjectTaskStatus
 _cached_state_index = {}
 
 
@@ -44,11 +42,22 @@ def state_index(project_ids):
         return _cached_state_index[key]
     configured = defaultdict(dict)
     rows = ProjectTaskStatus.objects.filter(project_id__in=project_ids).values(
-        "project_id", "code", "name", "category"
+        "project_id", "code", "name", "category", "tema__id", "tema__color", "tema__icono"
     )
     for row in rows:
-        configured[row["project_id"]][row["code"]] = {"name": row["name"], "category": row["category"]}
-    fallback = {state["code"]: {"name": state["name"], "category": state["category"]} for state in catalog_states()}
+        configured[row["project_id"]][row["code"]] = {
+            "name": row["name"],
+            "category": row["category"],
+            "tema": (
+                {"id": row["tema__id"], "color": row["tema__color"], "icono": row["tema__icono"]}
+                if row["tema__id"] is not None
+                else None
+            ),
+        }
+    fallback = {
+        state["code"]: {"name": state["name"], "category": state["category"], "tema": state.get("tema")}
+        for state in catalog_states()
+    }
     _cached_state_index[key] = (configured, fallback)
     return configured, fallback
 
@@ -94,6 +103,7 @@ def task_item(task, index, today):
         "state_code": task.state_code,
         "state_name": entry["name"],
         "state_category": entry["category"],
+        "state_tema": entry.get("tema"),
         "priority": task.priority,
         "priority_name": PRIORITY_NAMES.get(task.priority, PRIORITY_NAMES[3]),
         "start_date": task.start_date,
