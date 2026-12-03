@@ -38,6 +38,7 @@ class StateTemplateTests(unittest.TestCase):
         return [{**state, "code": f"draft_{index}"} for index, state in enumerate(template["states"])]
 
     def apply(self, project, states, reassignments=None):
+        states = [{key: value for key, value in state.items() if key != "tema"} for state in states]
         return self.request("patch", f"{project.pk}/task-states/", {
             "template": "custom", "revision": self.configuration(project)["revision"],
             "states": states, "reassignments": reassignments or [],
@@ -104,7 +105,6 @@ class StateTemplateTests(unittest.TestCase):
         self.assertEqual(parent.state_code, child.state_code)
         self.assertEqual(child.parent_id, parent.pk)
         self.assertEqual(parent.responsible_id, self.worker.worker_id)
-        self.assertFalse(parent.archived)
         self.assertEqual(len(self.templates(project)), 5)
 
     def test_configuration_failure_rolls_back_new_catalog_and_reassignment(self):
@@ -152,7 +152,6 @@ class StateTemplateTests(unittest.TestCase):
         self.assertEqual(closed.status_code, 200, closed.content)
         task.refresh_from_db()
         self.assertEqual(task.progress, 100)
-        self.assertFalse(task.archived)
         self.assertEqual(self.request("post", path, {"state_code": states["EN PROGRESO"]["code"]}, self.admin).status_code, 200)
 
     def test_foreign_custom_codes_cannot_be_applied_or_created(self):

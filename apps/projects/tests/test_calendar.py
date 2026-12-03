@@ -5,10 +5,11 @@ from uuid import uuid4
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.db import IntegrityError, connection
+from django.db import IntegrityError
 from django.utils import timezone
 
 from apps.projects.models import Task, TaskActivity, TaskCalendarIntent, TaskDependency
+from apps.projects.services.calendar import calendar_revision
 from . import test_projects as fixtures
 
 
@@ -33,7 +34,7 @@ class CalendarContractTests(unittest.TestCase):
 
     def payload(self, task, key=None, **changes):
         task.refresh_from_db()
-        return {"expected_calendar_revision": str(task.calendar_revision), "calendar_intent_id": str(key or uuid4()), **changes}
+        return {"expected_calendar_revision": str(calendar_revision(task)), "calendar_intent_id": str(key or uuid4()), **changes}
 
     def edit(self, task, data, user=None):
         return self.request("patch", f"{task.project_id}/tasks/{task.pk}/", data, user or self.admin)
@@ -41,29 +42,45 @@ class CalendarContractTests(unittest.TestCase):
     def snapshot(self, task, user=None):
         return self.request("get", f"{task.project_id}/tasks/{task.pk}/", user=user or self.admin).json()["task"]
 
-    def test_preconditions_required_and_metadata_only_rejected(self):
+    def test_partial_preconditions_and_metadata_only_are_rejected(self):
         project, task = self.seed()
         original = self.snapshot(task)
-        for data, field in (({"due_date": None}, "expected_calendar_revision"),
-                            ({"due_date": None, "expected_calendar_revision": "1"}, "calendar_intent_id"),
-                            ({"due_date": None, "expected_calendar_revision": 0, "calendar_intent_id": str(uuid4())}, "expected_calendar_revision"),
-                            ({"due_date": None, "expected_calendar_revision": 1, "calendar_intent_id": "invalid"}, "calendar_intent_id"),
-                            ({"calendar_intent_id": str(uuid4())}, "calendar_intent_id")):
+        revision = calendar_revision(task)
+        for data, field in (
+            ({"due_date": None, "expected_calendar_revision": revision}, "calendar_intent_id"),
+            ({"due_date": None, "calendar_intent_id": str(uuid4())}, "expected_calendar_revision"),
+            ({"due_date": None, "expected_calendar_revision": 0, "calendar_intent_id": str(uuid4())}, "expected_calendar_revision"),
+            ({"due_date": None, "expected_calendar_revision": revision, "calendar_intent_id": "invalid"}, "calendar_intent_id"),
+            ({"calendar_intent_id": str(uuid4())}, "calendar_intent_id"),
+            ({"name": "Nombre", "expected_calendar_revision": revision, "calendar_intent_id": str(uuid4())}, "calendar_intent_id"),
+        ):
             response = self.edit(task, data)
             self.assertEqual(response.status_code, 400, response.content)
             self.assertIn(field, response.json())
         self.assertEqual(self.snapshot(task), original)
         self.assertFalse(TaskCalendarIntent.objects.exists())
         listing = self.request("get", f"{project.pk}/tasks/", user=self.admin).json()
-        self.assertEqual(listing[0]["calendar_revision"], "1")
+        self.assertEqual(listing[0]["calendar_revision"], str(revision))
+
+    def test_date_edits_without_preconditions_are_allowed(self):
+        project, task = self.seed()
+        response = self.edit(task, {"due_date": None})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIsNone(response.json()["due_date"])
+        task.refresh_from_db()
+        self.assertEqual(response.json()["calendar_revision"], str(calendar_revision(task)))
+        self.assertFalse(TaskCalendarIntent.objects.exists())
 
     def test_noncalendar_changes_do_not_conflict_and_omitted_extremes_come_from_locked_row(self):
         project, task = self.seed()
+        original_revision = str(calendar_revision(task))
         payload = self.payload(task, start_date=str(self.today + timedelta(days=1)))
         self.assertEqual(self.edit(task, {"name": "Nombre vigente"}).status_code, 200)
         changed = self.edit(task, payload)
         self.assertEqual(changed.status_code, 200, changed.content)
-        self.assertEqual(changed.json()["calendar_revision"], "2")
+        task.refresh_from_db()
+        self.assertNotEqual(changed.json()["calendar_revision"], original_revision)
+        self.assertEqual(changed.json()["calendar_revision"], str(calendar_revision(task)))
         self.assertEqual(changed.json()["name"], "Nombre vigente")
         self.assertEqual(changed.json()["due_date"], str(self.today + timedelta(days=10)))
         removed = self.edit(task, self.payload(task, due_date=None))
@@ -71,30 +88,55 @@ class CalendarContractTests(unittest.TestCase):
         self.assertEqual(removed.json()["start_date"], payload["start_date"])
         self.assertIsNone(removed.json()["due_date"])
 
-    def test_aba_invalidates_old_revision_without_history_or_receipt(self):
+    def test_revision_is_computed_and_reused_after_returning_to_same_dates(self):
         project, task = self.seed()
-        original = self.payload(task, start_date=str(self.today))
+        original_revision = calendar_revision(task)
         self.assertEqual(self.edit(task, self.payload(task, start_date=str(self.today + timedelta(days=1)))).status_code, 200)
+        task.refresh_from_db()
+        self.assertNotEqual(calendar_revision(task), original_revision)
         self.assertEqual(self.edit(task, self.payload(task, start_date=str(self.today))).status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(calendar_revision(task), original_revision)
+        response = self.edit(task, {
+            "expected_calendar_revision": str(original_revision),
+            "calendar_intent_id": str(uuid4()),
+            "start_date": str(self.today + timedelta(days=2)),
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["start_date"], str(self.today + timedelta(days=2)))
+
+    def test_stale_revision_conflicts_without_history_or_receipt(self):
+        project, task = self.seed()
+        stale_revision = calendar_revision(task)
+        self.assertEqual(self.edit(task, self.payload(task, start_date=str(self.today + timedelta(days=1)))).status_code, 200)
+        task.refresh_from_db()
         count = TaskActivity.objects.count()
-        stale = self.edit(task, original)
+        stale = self.edit(task, {
+            "expected_calendar_revision": str(stale_revision),
+            "calendar_intent_id": str(uuid4()),
+            "start_date": str(self.today + timedelta(days=2)),
+        })
         self.assertEqual(stale.status_code, 409)
         self.assertEqual(stale.json()["code"], "calendar_revision_conflict")
+        self.assertEqual(stale.json()["calendar_revision"], str(calendar_revision(task)))
         self.assertEqual(TaskActivity.objects.count(), count)
-        self.assertEqual(TaskCalendarIntent.objects.count(), 2)
-        self.assertEqual(self.snapshot(task)["calendar_revision"], "3")
+        self.assertEqual(TaskCalendarIntent.objects.count(), 1)
 
     def test_retry_success_after_later_edit_returns_current_calendar_without_rewriting(self):
         project, task = self.seed()
         first = self.payload(task, start_date=str(self.today + timedelta(days=1)))
         self.assertEqual(self.edit(task, first).status_code, 200)
+        task.refresh_from_db()
+        applied_revision = str(calendar_revision(task))
         self.assertEqual(self.edit(task, self.payload(task, start_date=str(self.today + timedelta(days=2)))).status_code, 200)
+        task.refresh_from_db()
+        current_revision = str(calendar_revision(task))
         before = self.snapshot(task)
         count = TaskActivity.objects.count()
         retry = self.edit(task, first)
         self.assertEqual(retry.status_code, 200, retry.content)
-        self.assertEqual(retry.json()["calendar_receipt"], {"intent_id": first["calendar_intent_id"], "applied_revision": "2", "replayed": True})
-        self.assertEqual(retry.json()["calendar_revision"], "3")
+        self.assertEqual(retry.json()["calendar_receipt"], {"intent_id": first["calendar_intent_id"], "applied_revision": applied_revision, "replayed": True})
+        self.assertEqual(retry.json()["calendar_revision"], current_revision)
         self.assertEqual(retry.json()["start_date"], before["start_date"])
         self.assertEqual(self.snapshot(task), before)
         self.assertEqual(TaskActivity.objects.count(), count)
@@ -135,14 +177,14 @@ class CalendarContractTests(unittest.TestCase):
         self.assertFalse(TaskCalendarIntent.objects.exists())
         self.assertEqual(self.edit(task, payload).status_code, 200)
 
-    def test_noop_keeps_timestamp_revision_and_history_but_confirms_intention(self):
+    def test_noop_keeps_revision_and_history_but_confirms_intention(self):
         project, task = self.seed()
         before = self.snapshot(task)
         count = TaskActivity.objects.count()
         payload = self.payload(task, start_date=before["start_date"], due_date=before["due_date"])
         response = self.edit(task, payload)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["calendar_revision"], "1")
+        self.assertEqual(response.json()["calendar_revision"], before["calendar_revision"])
         self.assertEqual(self.snapshot(task), before)
         self.assertEqual(TaskActivity.objects.count(), count)
         self.assertEqual(self.edit(task, payload).json()["calendar_receipt"]["replayed"], True)
@@ -176,7 +218,7 @@ class CalendarContractTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.content)
         self.assertEqual(result.json()["start_date"], result.json()["due_date"])
         dependent = self.task(project, name="Dependiente intacta")
-        TaskDependency.objects.create(project=project, predecessor=parent, successor=dependent)
+        TaskDependency.objects.create(project=project, predecessor=parent, successor=dependent, dependency_type="SS")
         before = self.snapshot(dependent)
         self.assertEqual(self.edit(parent, self.payload(parent, due_date=None)).status_code, 200)
         after = self.snapshot(dependent)
@@ -205,5 +247,5 @@ class CalendarContractTests(unittest.TestCase):
         self.assertEqual([event.field for event in events], ["start_date", "due_date"])
         self.assertEqual(len({event.operation_id for event in events}), 1)
         self.assertEqual({event.actor_id for event in events}, {self.admin.pk})
-        self.assertEqual(response.json()["calendar_revision"], "2")
-
+        task.refresh_from_db()
+        self.assertEqual(response.json()["calendar_revision"], str(calendar_revision(task)))

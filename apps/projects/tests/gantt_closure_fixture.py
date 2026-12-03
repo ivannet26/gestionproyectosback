@@ -110,7 +110,7 @@ def verify_migration_state():
         detector = MigrationAutodetector(loader.project_state(), ProjectState.from_apps(apps), questioner)
         changes = detector.changes(graph=loader.graph)
     leaves = [node for node in loader.graph.leaf_nodes() if node[0] == "proyectos"]
-    if changes or leaves != [("proyectos", "0017_task_calendar_guard")]:
+    if changes or leaves != [("proyectos", "0023_task_activity_schema_cleanup")]:
         raise RuntimeError(f"Unexpected model/migration state: {sorted(changes)} {leaves}")
     return {"model_state_changes": [], "project_leaves": leaves, "applied_or_generated": False}
 
@@ -128,13 +128,13 @@ def verify_closure():
         raise RuntimeError("Closure changed the task collection")
     for task_id, row in current.items():
         old = originals[task_id]
-        for field in row.keys() - {"start_date", "due_date", "calendar_revision", "updated_at"}:
+        for field in row.keys() - {"start_date", "due_date", "updated_at"}:
             if row[field] != old[field]:
                 raise RuntimeError(f"Unexpected noncalendar change: {task_id} {field}")
         if row != old and task_id not in expected:
             raise RuntimeError("Unrecorded closure mutation")
         if task_id in expected:
-            for field in ("start_date", "due_date", "calendar_revision"):
+            for field in ("start_date", "due_date"):
                 if str(row[field]) != str(expected[task_id][field]):
                     raise RuntimeError(f"Wrong final calendar: {task_id} {field}")
     for collection in ("taskorder", "taskdependency", "taskassignee", "tasklabel"):
@@ -166,9 +166,6 @@ def verify_closure():
             raise RuntimeError("Unexpected closure audit event")
         groups.setdefault((event["task_id"], event["operation_id"]), []).append(event)
     for task_id in expected:
-        writes = sum(row["task_id"] == task_id for row in intentions)
-        if current[task_id]["calendar_revision"] != originals[task_id]["calendar_revision"] + writes:
-            raise RuntimeError("Revision does not match the number of logical writes")
         entries = [row for row in changes if row["task_id"] == task_id]
         fields = sorted(field for item in accepted.values() if item["task_id"] == task_id for field in item["fields"])
         if sorted(row["field"] for row in entries) != fields:
@@ -187,4 +184,4 @@ def verify_closure():
         "hierarchy_states_order_dependencies_assignees_labels_preserved": True,
         "previous_history_preserved": True, "no_unrecorded_or_duplicate_writes": True,
     }, indent=2), encoding="utf-8")
-    print("Closure calendar ledger, revisions, audit and all unrelated attributes verified.", flush=True)
+    print("Closure calendar ledger, audit and all unrelated attributes verified.", flush=True)

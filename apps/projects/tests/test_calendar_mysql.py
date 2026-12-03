@@ -17,6 +17,7 @@ from django.utils import timezone
 from apps.authentication.tokens import issue_access
 from apps.projects.models import Task, TaskActivity, TaskCalendarIntent
 from apps.projects.services import calendar
+from apps.projects.services.calendar import calendar_revision
 from . import test_calendar as cases
 from . import test_state_policy_integration_mysql as fixtures
 
@@ -43,7 +44,6 @@ class CalendarMySQLTests(cases.CalendarContractTests):
             old = cursor.fetchall()
             cursor.execute("SELECT COUNT(*) FROM actividad_historial")
             count = cursor.fetchone()[0]
-            cursor.execute("ALTER TABLE actividad DROP COLUMN calendario_revision")
         state = MigrationLoader(None).project_state([("proyectos", "0016_task_state_policy_consistency")])
         with patch.dict(os.environ, {"TASK_CALENDAR_MIGRATION_MAINTENANCE": "1"}):
             cls.migration_state = MigrationExecutor(connection).apply_migration(state, migration.Migration("0017_task_calendar_guard", "proyectos"))
@@ -174,8 +174,9 @@ class CalendarMySQLTests(cases.CalendarContractTests):
         item = TaskCalendarIntent.objects.get()
         with self.assertRaises(IntegrityError), transaction.atomic():
             TaskCalendarIntent.objects.create(actor=item.actor, task=task, operation=item.operation, key=item.key,
-                                             payload_hash=item.payload_hash, expected_revision=1, expires_at=item.expires_at)
-        self.assertEqual(self.snapshot(task)["calendar_revision"], "2")
+                                             payload_hash=item.payload_hash, expected_revision=item.expected_revision, expires_at=item.expires_at)
+        task.refresh_from_db()
+        self.assertEqual(self.snapshot(task)["calendar_revision"], str(calendar_revision(task)))
 
     def test_concurrent_reused_payload_is_distinguishable(self):
         project, task = self.seed()
@@ -213,34 +214,20 @@ class CalendarMySQLTests(cases.CalendarContractTests):
         self.assertEqual(TaskCalendarIntent.objects.count(), 1)
         self.assertEqual(TaskActivity.objects.count(), count + 1)
 
-    def test_external_date_update_advances_revision_and_nondate_update_cannot_reset_it(self):
+    def test_external_date_update_changes_computed_revision_and_nondate_update_does_not(self):
         from apps.projects.services.audit import audit_actor
         project, task = self.seed()
         payload = self.payload(task, due_date=None)
+        revision = calendar_revision(task)
         with audit_actor(self.admin):
             Task.objects.filter(pk=task.pk).update(start_date=self.today + timedelta(days=1))
         task.refresh_from_db()
-        self.assertEqual(task.calendar_revision, 2)
-        Task.objects.filter(pk=task.pk).update(calendar_revision=1, priority=4)
+        updated = calendar_revision(task)
+        self.assertNotEqual(updated, revision)
+        Task.objects.filter(pk=task.pk).update(priority=4)
         task.refresh_from_db()
-        self.assertEqual(task.calendar_revision, 2)
+        self.assertEqual(calendar_revision(task), updated)
         self.assertEqual(self.edit(task, payload).json()["code"], "calendar_revision_conflict")
-
-    def test_phase_validation_and_history_are_not_bypassed(self):
-        project, task = self.seed()
-        with connection.cursor() as cursor:
-            cursor.execute("INSERT INTO fase(id,proyecto_id,archivada,fecha_inicio,fecha_fin) VALUES(1,%s,0,%s,%s)",
-                           [project.pk, self.today, self.today + timedelta(days=12)])
-            cursor.execute("UPDATE actividad SET fase_id=1 WHERE id=%s", [task.pk])
-        count = TaskActivity.objects.count()
-        invalid = self.edit(task, self.payload(task, due_date=str(self.today + timedelta(days=13))))
-        self.assertEqual(invalid.status_code, 409)
-        self.assertFalse(TaskCalendarIntent.objects.exists())
-        self.assertEqual(TaskActivity.objects.count(), count)
-        self.assertEqual(self.snapshot(task)["calendar_revision"], "1")
-        with connection.cursor() as cursor:
-            cursor.execute("UPDATE actividad SET fase_id=NULL WHERE id=%s", [task.pk])
-            cursor.execute("DELETE FROM fase WHERE id=1")
 
     def test_upgrade_preflight_rejects_existing_schema_without_touching_data(self):
         self.assertTrue(self.upgrade_verified)

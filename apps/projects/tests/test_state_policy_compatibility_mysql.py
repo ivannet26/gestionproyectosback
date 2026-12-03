@@ -74,7 +74,7 @@ class CapturedStatePolicyMySQLTests(state_cases.StatePolicyIntegrationMySQLTests
         parent = self.task(project)
         child = self.task(project, parent_id=parent.pk)
         with audit_actor(self.admin):
-            Task.objects.filter(pk=parent.pk).update(start_date=self.today - timedelta(days=3), reason="Histórico QA")
+            Task.objects.filter(pk=parent.pk).update(start_date=self.today - timedelta(days=3))
             Task.objects.filter(pk=child.pk).update(start_date=self.today - timedelta(days=2), due_date=None)
         before = list(Task.objects.order_by("pk").values())
         history = list(TaskActivity.objects.order_by("pk").values())

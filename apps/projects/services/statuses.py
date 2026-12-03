@@ -10,7 +10,7 @@ from rest_framework.exceptions import APIException, ValidationError
 from ..models import ProjectTaskStatus, Task, TaskState, TaskStateDefinition, TaskTransition, Tema
 from .access import project_for_user, require_admin
 from .audit import audit_actor, record_activity
-from .state_categories import CATEGORIES, DEFAULT_TEMA_IDS, LEGACY_CATEGORIES, LEGACY_TEMA_IDS
+from .state_categories import CATEGORIES, DEFAULT_TEMA_IDS, LEGACY_CATEGORIES, LEGACY_TEMA_IDS, state_rule
 
 
 STANDARD_NAMES = {"PENDIENTE": "PENDIENTE", "EN_CURSO": "EN CURSO", "COMPLETADA": "CERRADO"}
@@ -167,14 +167,14 @@ def reassign_tasks(project, previous, states, mapping):
         if {key: old[source].get(key) for key in comparable} == {key: current[target].get(key) for key in comparable}:
             continue
         tasks = Task.objects.filter(project=project, state_code=source)
-        ids = list(tasks.values_list("pk", flat=True)) if connection.vendor != "mysql" or source == target else []
-        from .scheduling import prepare_state_change
-        for task in tasks:
-            candidate = prepare_state_change(project, task, target)
-            Task.objects.filter(pk=task.pk).update(
-                state_code=target, updated_at=timezone.now(),
-                actual_started_at=candidate.actual_started_at, actual_finished_at=candidate.actual_finished_at,
-            )
+        ids = list(tasks.values_list("pk", flat=True))
+        origin, destination = state_rule(project, source), state_rule(project, target)
+        updates = {"state_code": target, "updated_at": timezone.now()}
+        if destination == "COMPLETADA":
+            updates["progress"] = 100
+        elif destination in ("PENDIENTE", "CANCELADA") or origin in ("COMPLETADA", "CANCELADA"):
+            updates["progress"] = 0
+        tasks.update(**updates)
         for task_id in ids:
             record_activity(Task(pk=task_id, project_id=project.pk), "changed", field="state_code", old=old[source], new=current[target])
 

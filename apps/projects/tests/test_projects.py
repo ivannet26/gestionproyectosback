@@ -34,9 +34,10 @@ from apps.projects.models import (
     TaskActivity,
     TaskRelation,
     TaskCalendarIntent,
-    ProjectTeam, TaskOrder,
+    ProjectTeam, TaskOrder, Tema,
 )
 from apps.projects.serializers import ProjectCreateSerializer
+from apps.projects.services.calendar import calendar_revision
 from apps.projects.services.projects import create_project
 from apps.projects.services.tasks import dependency_would_cycle
 from apps.workers.models import Worker, WorkerArea
@@ -66,6 +67,7 @@ class ProjectFlowTests(unittest.TestCase):
             ProjectFavorite,
             ProjectMember,
             ProjectRequirement,
+            Tema,
             ProjectTaskStatus,
             TaskStateDefinition,
             TaskStatusTemplate,
@@ -633,7 +635,6 @@ class ProjectFlowTests(unittest.TestCase):
     def test_admin_can_create_unassigned_tasks_without_a_phase_or_project_membership(self):
         project = self.project()
         task = self.task(project, labels=[{"name": "Propia", "kind": "nontechnical"}])
-        self.assertIsNone(task.phase_id)
         self.assertIsNone(task.responsible_id)
         self.assertIsNotNone(task.created_at)
         self.assertEqual(TaskLabel.objects.get(task=task).name, "Propia")
@@ -667,14 +668,13 @@ class ProjectFlowTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 201, response.content)
                 self.assertEqual(response.json()["state_code"], code)
                 self.assertIsNone(response.json()["responsible_id"])
-                self.assertEqual(response.json()["calendar_revision"], "1")
+                self.assertEqual(response.json()["calendar_revision"], str(calendar_revision(Task.objects.get(pk=response.json()["id"]))))
 
     def test_subtask_dates_and_parent_project_are_validated(self):
         project = self.assigned_project()
         parent = self.task(project, responsible_id=self.worker.worker_id)
         child = self.task(project, parent_id=parent.pk, responsible_id=self.worker.worker_id)
         self.assertEqual(child.parent_id, parent.pk)
-        self.assertIsNone(child.phase_id)
         other = self.project()
         self.assertEqual(
             self.request("post", f"{other.pk}/tasks/", self.task_payload(parent_id=parent.pk), self.admin).status_code,
@@ -753,7 +753,7 @@ class ProjectFlowTests(unittest.TestCase):
             self.request(
                 "patch", f"{project.pk}/tasks/{task.pk}/", {"state_code": "EN_CURSO"}, self.worker
             ).status_code,
-            400,
+            403,
         )
 
     def test_worker_state_flag_is_independent_from_edit_flag(self):
@@ -840,7 +840,6 @@ class ProjectFlowTests(unittest.TestCase):
     def test_state_targets_keep_permissions_without_legacy_reason_responsible_or_dependency_rules(self):
         project = self.assigned_project(worker_state=True)
         task = self.task(project)
-        Task.objects.filter(pk=task.pk).update(reason="Motivo histórico")
         original = self.state_values(task)
         for target in ("EN_CURSO", "BLOQUEADA", "COMPLETADA", "CANCELADA", "PENDIENTE"):
             count = TaskActivity.objects.filter(task=task, field="state_code").count()
@@ -876,8 +875,8 @@ class ProjectFlowTests(unittest.TestCase):
 
     def state_values(self, task):
         return Task.objects.filter(pk=task.pk).values(
-            "project_id", "parent_id", "phase_id", "responsible_id", "name", "description",
-            "priority", "start_date", "due_date", "estimated_minutes", "reason", "archived",
+            "project_id", "parent_id", "responsible_id", "name", "description",
+            "priority", "start_date", "due_date", "estimated_minutes",
         ).get()
 
     def test_dependencies_allow_later_created_and_dated_predecessors_and_parent_tasks(self):
@@ -886,7 +885,7 @@ class ProjectFlowTests(unittest.TestCase):
         later = self.task(project, due_date=str(self.today + timedelta(days=20)))
         self.task(project, parent_id=later.pk)
         response = self.request(
-            "post", f"{project.pk}/tasks/{first.pk}/dependencies/", {"predecessor_id": later.pk}, self.admin
+            "post", f"{project.pk}/tasks/{first.pk}/dependencies/", {"predecessor_id": later.pk, "dependency_type": "SS"}, self.admin
         )
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(TaskDependency.objects.get(project=project).predecessor_id, later.pk)
@@ -898,41 +897,38 @@ class ProjectFlowTests(unittest.TestCase):
         )
         self.assertFalse(TaskDependency.objects.exists())
 
-    def test_dependencies_reject_self_cross_project_subtasks_duplicate_and_cycles(self):
+    def test_dependencies_reject_self_cross_project_duplicate_and_cycles(self):
         project = self.project()
         first = self.task(project)
         second = self.task(project)
         third = self.task(project)
-        child = self.task(project, parent_id=first.pk)
         foreign = self.task(self.project())
         for source, target, expected in (
             (first, first, 400),
             (foreign, first, 404),
-            (child, first, 400),
-            (first, child, 400),
         ):
             self.assertEqual(
                 self.request(
-                    "post", f"{project.pk}/tasks/{target.pk}/dependencies/", {"predecessor_id": source.pk}, self.admin
+                    "post", f"{project.pk}/tasks/{target.pk}/dependencies/", {"predecessor_id": source.pk, "dependency_type": "SS"}, self.admin
                 ).status_code,
                 expected,
             )
         for source, target in ((first, second), (second, third)):
             self.assertEqual(
                 self.request(
-                    "post", f"{project.pk}/tasks/{target.pk}/dependencies/", {"predecessor_id": source.pk}, self.admin
+                    "post", f"{project.pk}/tasks/{target.pk}/dependencies/", {"predecessor_id": source.pk, "dependency_type": "SS"}, self.admin
                 ).status_code,
                 201,
             )
         self.assertEqual(
             self.request(
-                "post", f"{project.pk}/tasks/{first.pk}/dependencies/", {"predecessor_id": third.pk}, self.admin
+                "post", f"{project.pk}/tasks/{first.pk}/dependencies/", {"predecessor_id": third.pk, "dependency_type": "SS"}, self.admin
             ).status_code,
             400,
         )
         self.assertEqual(
             self.request(
-                "post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk}, self.admin
+                "post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "SS"}, self.admin
             ).status_code,
             400,
         )

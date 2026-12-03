@@ -26,13 +26,20 @@ class CalendarIntentExpired(APIException):
     default_detail = {"code": "calendar_intent_expired", "detail": "La intención de calendario ha caducado; consulta el calendario antes de decidir una nueva edición."}
 
 
+def calendar_revision(task):
+    payload = f"{task.start_date.isoformat()}|{task.due_date.isoformat() if task.due_date else ''}"
+    return int.from_bytes(hashlib.sha256(payload.encode()).digest()[:6], "big") or 1
+
+
 def validate_calendar_preconditions(data):
-    if CALENDAR_FIELDS & data.keys():
-        errors = {field: "Campo obligatorio al editar fechas." for field in PRECONDITIONS if field not in data}
-        if errors:
-            raise ValidationError(errors)
-    elif PRECONDITIONS & data.keys():
+    provided = PRECONDITIONS & data.keys()
+    if not provided:
+        return
+    if not CALENDAR_FIELDS & data.keys():
         raise ValidationError({"calendar_intent_id": "La revisión y la intención solo se admiten al editar fechas."})
+    errors = {field: "Campo obligatorio al editar fechas." for field in PRECONDITIONS if field not in data}
+    if errors:
+        raise ValidationError(errors)
 
 
 def payload_fingerprint(data):
@@ -47,7 +54,7 @@ def receipt(task, intent, replayed):
 
 def begin_calendar_edit(user, task, data):
     validate_calendar_preconditions(data)
-    if not CALENDAR_FIELDS & data.keys():
+    if not PRECONDITIONS <= data.keys():
         return None, False
     fingerprint = payload_fingerprint(data)
     scope = {"actor": user, "task": task, "operation": "calendar_patch", "key": data["calendar_intent_id"]}
@@ -74,15 +81,15 @@ def begin_calendar_edit(user, task, data):
             raise CalendarConflict("calendar_intent_pending", "La intención todavía no tiene un éxito confirmado; consulta su resultado sin cambiar la clave.")
         receipt(task, existing, True)
         return existing, True
-    if task.calendar_revision != data["expected_calendar_revision"]:
+    revision = calendar_revision(task)
+    if revision != data["expected_calendar_revision"]:
         raise CalendarConflict("calendar_revision_conflict", "El calendario cambió; consulta la versión actual antes de editar.",
-                               calendar_revision=str(task.calendar_revision))
+                               calendar_revision=str(revision))
     return existing, False
 
 
 def finish_calendar_edit(task, intent):
     intent.status = "succeeded"
-    intent.applied_revision = task.calendar_revision
+    intent.applied_revision = calendar_revision(task)
     intent.save(update_fields=["status", "applied_revision"])
     receipt(task, intent, False)
-

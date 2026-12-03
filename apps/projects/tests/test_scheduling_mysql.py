@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from apps.authentication.tokens import issue_access
 from apps.projects.models import Task, TaskActivity, TaskDependency, TaskCalendarIntent
+from apps.projects.services.calendar import calendar_revision
 from .test_scheduling import SchedulingContractTests
 from .test_state_policy_integration_mysql import StatePolicyIntegrationMySQLTests as Fixtures
 
@@ -24,8 +25,6 @@ class SchedulingMySQLTests(SchedulingContractTests):
     @classmethod
     def setUpClass(cls):
         Fixtures.setUpClass.__func__(cls)
-        with connection.cursor() as cursor:
-            cursor.execute("ALTER TABLE actividad DROP COLUMN calendario_revision")
         for previous, name, flag in [
             ("0016_task_state_policy_consistency", "0017_task_calendar_guard", "TASK_CALENDAR_MIGRATION_MAINTENANCE"),
             ("0017_task_calendar_guard", "0018_tema_remove_projecttaskstatus_color_and_more", "TASK_TEMA_MIGRATION_MAINTENANCE"),
@@ -47,8 +46,6 @@ class SchedulingMySQLTests(SchedulingContractTests):
             old = cursor.fetchall()
             cursor.execute("SELECT COUNT(*) FROM actividad_historial")
             history = cursor.fetchone()[0]
-            for name in ("precision_calendario", "hora_inicio_planificada", "hora_fin_planificada", "inicio_real_en", "fin_real_en"):
-                cursor.execute(f"ALTER TABLE actividad DROP COLUMN {name}")
             cursor.execute("ALTER TABLE dependencia_actividad DROP COLUMN tipo")
         migration = import_module("apps.projects.migrations.0019_task_scheduling_dependencies")
         state = MigrationLoader(None).project_state([("proyectos", "0018_tema_remove_projecttaskstatus_color_and_more")])
@@ -65,7 +62,7 @@ class SchedulingMySQLTests(SchedulingContractTests):
         state = MigrationLoader(None).project_state([("proyectos", "0019_task_scheduling_dependencies")])
         with patch.dict(os.environ, {"TASK_SCHEDULING_MIGRATION_MAINTENANCE": "1"}):
             MigrationExecutor(connection).apply_migration(state, followup.Migration("0021_record_dependencies_without_retroactive_validation", "proyectos"))
-        cls.upgrade_verified = Task.objects.filter(calendar_precision="day", actual_started_at=None, actual_finished_at=None).count() == 2
+        cls.upgrade_verified = Task.objects.count() == 2
         cls.legacy_verified = TaskDependency.objects.filter(dependency_type=None).count() == 1
         Fixtures.tearDown(fixture)
 
@@ -88,7 +85,7 @@ class SchedulingMySQLTests(SchedulingContractTests):
         self.assertTrue(self.upgrade_verified)
         self.assertTrue(self.legacy_verified)
         project=self.project()
-        a,b=[self.task(project,schedule=self.hour()) for _ in range(2)]
+        a,b=[self.task(project,schedule=self.day(0,1)) for _ in range(2)]
         self.assertEqual(self.state(b,"EN_CURSO").status_code,200)
         self.assertEqual(self.edge(a,b,"SS").status_code,201)
         self.assertEqual(TaskDependency.objects.count(),1)
@@ -138,7 +135,7 @@ class SchedulingMySQLTests(SchedulingContractTests):
 
     def test_overlapping_opposite_edges_and_duplicate_edges_are_serialized(self):
         for opposite in [True,False]:
-            project=self.project();a,b=[self.task(project,schedule=self.hour()) for _ in range(2)]
+            project=self.project();a,b=[self.task(project,schedule=self.day(0,1)) for _ in range(2)]
             source=b if opposite else a;target=a if opposite else b
             results=self.race(project,[
                 ("post",f"/api/projects/{project.pk}/tasks/{b.pk}/dependencies/",{"predecessor_id":a.pk,"dependency_type":"SS"}),
@@ -149,19 +146,19 @@ class SchedulingMySQLTests(SchedulingContractTests):
 
     def test_edge_and_calendar_change_cannot_commit_incompatible_concurrent_proposals(self):
         from uuid import uuid4
-        project=self.project();a=self.task(project,schedule=self.hour(8,9));b=self.task(project,schedule=self.hour(10,12))
+        project=self.project();a=self.task(project,schedule=self.day(0,0));b=self.task(project,schedule=self.day(2,3))
         results=self.race(project,[
             ("post",f"/api/projects/{project.pk}/tasks/{b.pk}/dependencies/",{"predecessor_id":a.pk,"dependency_type":"FS"}),
-            ("patch",f"/api/projects/{project.pk}/tasks/{a.pk}/",{"schedule":self.hour(8,11),"expected_calendar_revision":"1","calendar_intent_id":str(uuid4())}),
+            ("patch",f"/api/projects/{project.pk}/tasks/{a.pk}/",{"schedule":self.day(0,2),"expected_calendar_revision":str(calendar_revision(a)),"calendar_intent_id":str(uuid4())}),
         ])
         self.assertEqual([r.status_code for r in results],[201,400])
-        a.refresh_from_db();self.assertEqual(a.due_time.hour,9)
+        a.refresh_from_db();self.assertEqual(a.due_date,self.today)
         self.assertFalse(TaskCalendarIntent.objects.exists())
 
     def test_sql_state_procedures_and_raw_link_inserts_cannot_bypass_constraints(self):
         from django.db import DatabaseError, transaction
         from apps.projects.services.audit import audit_actor
-        project=self.project();a=self.task(project,schedule=self.hour(8,9));b=self.task(project,schedule=self.hour(10,12))
+        project=self.project();a=self.task(project,schedule=self.day(0,0));b=self.task(project,schedule=self.day(2,3))
         self.assertEqual(self.edge(a,b,"FS").status_code,201)
         count=TaskActivity.objects.count()
         for procedure in ["sp_cambiar_estado_actividad", "sp_aplicar_estado_actividad"]:
@@ -171,19 +168,20 @@ class SchedulingMySQLTests(SchedulingContractTests):
         b.refresh_from_db()
         self.assertEqual(b.state_code,"PENDIENTE")
         self.assertEqual(TaskActivity.objects.count(),count)
-        c=self.task(project,schedule=self.hour(13,14))
+        c=self.task(project,schedule=self.day(4,5))
         with self.assertRaises(DatabaseError),transaction.atomic():
             TaskDependency.objects.create(project=project,predecessor=a,successor=c)
 
-    def test_migration_maintenance_and_reversal_refuse_loss_of_used_schedule(self):
+    def test_migration_maintenance_and_reversal_refuse_loss_of_typed_dependencies(self):
         migration=import_module("apps.projects.migrations.0019_task_scheduling_dependencies")
-        task=self.task(self.project(),schedule=self.hour(8,9))
+        project=self.project();a,b=self.task(project),self.task(project)
+        self.assertEqual(self.edge(a,b,"FS").status_code,201)
         with connection.schema_editor() as editor:
             with patch.dict(os.environ,{"TASK_SCHEDULING_MIGRATION_MAINTENANCE":"0"}),self.assertRaises(RuntimeError):
                 migration.uninstall(None,editor)
             with patch.dict(os.environ,{"TASK_SCHEDULING_MIGRATION_MAINTENANCE":"1"}),self.assertRaises(RuntimeError):
                 migration.uninstall(None,editor)
-        task.refresh_from_db();self.assertEqual(task.start_time.hour,8)
+        self.assertTrue(TaskDependency.objects.filter(predecessor=a,successor=b,dependency_type="FS").exists())
 
     def test_current_migration_reversal_preserves_subtask_and_incompatible_historical_links(self):
         migration = import_module("apps.projects.migrations.0021_record_dependencies_without_retroactive_validation")
@@ -201,16 +199,16 @@ class SchedulingMySQLTests(SchedulingContractTests):
                 migration.uninstall(None, editor)
         self.assertTrue(TaskDependency.objects.filter(predecessor=a, successor=child).exists())
 
-    def test_current_migration_roundtrip_keeps_compatible_links_and_calendar(self):
+    def test_current_migration_roundtrip_keeps_compatible_links_and_dates(self):
         migration = import_module("apps.projects.migrations.0021_record_dependencies_without_retroactive_validation")
         project = self.project()
         a, b = self.task(project), self.task(project)
         self.assertEqual(self.edge(a, b, "SS").status_code, 201)
-        before = list(Task.objects.filter(project=project).values("id", "start_date", "due_date", "state_code", "calendar_revision", "actual_started_at", "actual_finished_at"))
+        before = list(Task.objects.filter(project=project).values("id", "start_date", "due_date", "state_code"))
         history = TaskActivity.objects.count()
         with patch.dict(os.environ, {"TASK_SCHEDULING_MIGRATION_MAINTENANCE": "1"}), connection.schema_editor() as editor:
             migration.uninstall(None, editor)
             migration.install(None, editor)
-        self.assertEqual(list(Task.objects.filter(project=project).values("id", "start_date", "due_date", "state_code", "calendar_revision", "actual_started_at", "actual_finished_at")), before)
+        self.assertEqual(list(Task.objects.filter(project=project).values("id", "start_date", "due_date", "state_code")), before)
         self.assertEqual(TaskActivity.objects.count(), history)
         self.assertTrue(TaskDependency.objects.filter(predecessor=a, successor=b, dependency_type="SS").exists())

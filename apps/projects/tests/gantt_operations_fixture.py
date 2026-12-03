@@ -229,7 +229,7 @@ def verify_operations():
         raise RuntimeError("Unexpected task creation or deletion")
     for task_id, old in original.items():
         saved = current[task_id]
-        for field in ("parent_id", "start_date", "due_date", "calendar_revision", "estimated_minutes"):
+        for field in ("parent_id", "start_date", "due_date", "estimated_minutes"):
             if saved[field] != old[field]:
                 raise RuntimeError("Management changed hierarchy or calendar")
         if task_id not in expected and saved != old:

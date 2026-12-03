@@ -26,14 +26,14 @@ def visible_project_ids(user):
 def assigned_tasks(user):
     additional = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.worker_id)
     return (
-        Task.objects.filter(project_id__in=visible_project_ids(user), archived=False)
+        Task.objects.filter(project_id__in=visible_project_ids(user))
         .annotate(is_additional_assignee=Exists(additional))
         .filter(Q(responsible_id=user.worker_id) | Q(is_additional_assignee=True))
     )
 
 
 def detailed(tasks):
-    return tasks.select_related("project", "responsible").defer("description", "reason")
+    return tasks.select_related("project", "responsible").defer("description")
 
 
 def state_index(project_ids):

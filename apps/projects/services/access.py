@@ -84,7 +84,7 @@ def project_for_user(user, project_id, lock=False):
 
 
 def tasks_for_user(user, project):
-    tasks = Task.objects.filter(project=project, archived=False)
+    tasks = Task.objects.filter(project=project)
     if user.global_role == "ADMINISTRADOR":
         return tasks
     assignments = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.worker_id)
