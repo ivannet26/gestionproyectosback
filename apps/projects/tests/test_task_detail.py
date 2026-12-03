@@ -7,12 +7,18 @@ from django.db import IntegrityError
 from django.test.utils import CaptureQueriesContext
 from django.db import connection
 
-from apps.projects.models import ProjectMember, ProjectTaskStatus, Task, TaskActivity, TaskRelation
+from apps.projects.models import ProjectMember, ProjectTaskStatus, Task, TaskActivity, TaskRelation, Tema
 from . import test_projects as fixtures
 
 
 class TaskDetailTests(unittest.TestCase):
-    setUpClass = classmethod(fixtures.ProjectFlowTests.setUpClass.__func__)
+    @classmethod
+    def setUpClass(cls):
+        fixtures.ProjectFlowTests.setUpClass.__func__(cls)
+        with connection.schema_editor() as editor:
+            editor.create_model(Tema)
+        cls.tables.append(Tema)
+
     tearDownClass = classmethod(fixtures.ProjectFlowTests.tearDownClass.__func__)
     setUp = fixtures.ProjectFlowTests.setUp
     tearDown = fixtures.ProjectFlowTests.tearDown
@@ -121,11 +127,11 @@ class TaskDetailTests(unittest.TestCase):
         root = f"{project.pk}/tasks/{first.pk}/"
         rows = self.request("get", root + "related-candidates/?kind=blocks&q=Segunda", user=self.admin).json()["items"]
         self.assertEqual([row["id"] for row in rows], [second.pk])
-        self.assertEqual(self.request("get", f"{project.pk}/tasks/{child.pk}/related-candidates/?kind=blocks", user=self.admin).status_code, 400)
-        self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk}, self.admin).status_code, 201)
+        self.assertEqual(self.request("get", f"{project.pk}/tasks/{child.pk}/related-candidates/?kind=blocks", user=self.admin).status_code, 200)
+        self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "FS"}, self.admin).status_code, 201)
         self.assertEqual(self.request("get", root + "relations/", user=self.admin).json()["items"][0]["kind"], "blocks")
         self.assertEqual(self.request("get", f"{project.pk}/tasks/{second.pk}/relations/", user=self.admin).json()["items"][0]["kind"], "blocked_by")
-        self.assertEqual(self.request("post", root + "dependencies/", {"predecessor_id": second.pk}, self.admin).status_code, 400)
+        self.assertEqual(self.request("post", root + "dependencies/", {"predecessor_id": second.pk, "dependency_type": "FS"}, self.admin).status_code, 400)
 
     def test_permissions_revocation_and_history_immutability(self):
         project = self.assigned_project(worker_edit=False)
@@ -202,7 +208,7 @@ class TaskDetailTests(unittest.TestCase):
             self.assertIn(self.request("post", root + "relations/", {"name": "No persistir", "target_id": target}, self.admin).status_code, (400, 404))
         self.assertEqual(TaskActivity.objects.count(), count)
         self.assertFalse(TaskRelation.objects.exists())
-        self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk}, self.admin).status_code, 201)
+        self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "FS"}, self.admin).status_code, 201)
         self.assertFalse(self.request("get", root + "related-candidates/?kind=blocks", user=self.admin).json()["items"])
         self.assertFalse(self.request("get", root + "related-candidates/?kind=blocked_by", user=self.admin).json()["items"])
         for cursor in ("bad", "-1", "9223372036854775808"):

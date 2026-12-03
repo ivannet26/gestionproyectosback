@@ -136,6 +136,7 @@ def task_snapshot_from_context(
         "priority": task.priority,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
+        "quick_revision": task.quick_revision,
         "start_date": task.start_date,
         "due_date": task.due_date,
         "calendar_revision": str(task.calendar_revision),

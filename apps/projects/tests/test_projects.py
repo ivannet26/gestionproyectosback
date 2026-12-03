@@ -33,6 +33,7 @@ from apps.projects.models import (
     TaskTransition,
     TaskActivity,
     TaskRelation,
+    RelationOption,
     TaskCalendarIntent,
     ProjectTeam, TaskOrder,
 )
@@ -74,6 +75,7 @@ class ProjectFlowTests(unittest.TestCase):
             TaskDependency,
             TaskLabel,
             TaskRelation,
+            RelationOption,
             TaskActivity,
             ProjectTeam, TaskOrder, TaskCalendarIntent,
         ]

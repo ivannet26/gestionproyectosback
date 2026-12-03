@@ -20,7 +20,7 @@ def activity_values(task):
             label["name"] = current
     return {
         "name": task.name, "state_code": state, "priority": task.priority,
-        "start_date": task.start_date.isoformat(), "due_date": task.due_date.isoformat() if task.due_date else None,
+        "start_date": task.start_date.isoformat() if task.start_date else None, "due_date": task.due_date.isoformat() if task.due_date else None,
         "calendar_precision": task.calendar_precision,
         "start_time": task.start_time.isoformat() if task.start_time else None,
         "due_time": task.due_time.isoformat() if task.due_time else None,
