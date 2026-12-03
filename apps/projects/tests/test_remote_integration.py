@@ -7,13 +7,13 @@ from django.utils import timezone
 
 from apps.authentication.models import AuthToken
 from apps.authentication.tokens import InvalidToken, consume_stored, digest_token, issue_stored
-from apps.projects.models import TaskOrder
+from apps.projects.models import TaskActivity, TaskOrder, Tema
 from apps.publications.models import ProjectPublication, PublicationAssignment, PublicationRequirement
 from . import test_performance as performance
 
 
 class RemoteIntegrationTests(unittest.TestCase):
-    tables = performance.PerformanceRegressionTests.tables + [ProjectPublication, PublicationRequirement, PublicationAssignment]
+    tables = performance.PerformanceRegressionTests.tables + [Tema, ProjectPublication, PublicationRequirement, PublicationAssignment]
     setUpClass = classmethod(performance.PerformanceRegressionTests.setUpClass.__func__)
     tearDownClass = classmethod(performance.PerformanceRegressionTests.tearDownClass.__func__)
     setUp = performance.PerformanceRegressionTests.setUp
@@ -39,9 +39,14 @@ class RemoteIntegrationTests(unittest.TestCase):
         project = self.project()
         task = self.task(project, 1)
         TaskOrder.objects.create(task=task, position=2048)
+        TaskActivity.objects.create(
+            project=project, task=task, operation_id="00000000-0000-4000-8000-000000000001",
+            actor_id=self.fixture.admin.pk, actor_name="Creadora QA", action="created",
+        )
         listing = self.get(f"/api/projects/{project.pk}/tasks/")[0].json()[0]
         detail = self.get(f"/api/projects/{project.pk}/tasks/{task.pk}/")[0].json()["task"]
-        for field in ("move_revision", "manual_position", "calendar_revision", "parent_id", "state_code"):
+        self.assertEqual(detail["created_by_name"], "Creadora QA")
+        for field in ("move_revision", "manual_position", "calendar_revision", "parent_id", "state_code", "created_by_name"):
             self.assertEqual(detail[field], listing[field], field)
         moved = self.send("post", f"/api/projects/{project.pk}/tasks/{task.pk}/move/", {
             "state_code": "EN_CURSO", "before_id": None, "expected_revision": detail["move_revision"],
