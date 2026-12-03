@@ -7,13 +7,14 @@ from django.utils import timezone
 
 from apps.authentication.models import AuthToken
 from apps.authentication.tokens import InvalidToken, consume_stored, digest_token, issue_stored
-from apps.projects.models import TaskActivity, TaskOrder, Tema
+from apps.projects.models import ProjectMember, ProjectTeam, TaskActivity, TaskOrder
+from apps.teams.models import Team, TeamMember
 from apps.publications.models import ProjectPublication, PublicationAssignment, PublicationRequirement
 from . import test_performance as performance
 
 
 class RemoteIntegrationTests(unittest.TestCase):
-    tables = performance.PerformanceRegressionTests.tables + [Tema, ProjectPublication, PublicationRequirement, PublicationAssignment]
+    tables = performance.PerformanceRegressionTests.tables + [ProjectPublication, PublicationRequirement, PublicationAssignment]
     setUpClass = classmethod(performance.PerformanceRegressionTests.setUpClass.__func__)
     tearDownClass = classmethod(performance.PerformanceRegressionTests.tearDownClass.__func__)
     setUp = performance.PerformanceRegressionTests.setUp
@@ -99,8 +100,29 @@ class RemoteIntegrationTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in worker.json()], [opened.pk])
         self.assertEqual(self.get("/api/publications/", "outsider")[0].json(), [])
         self.assertEqual(self.send("patch", f"/api/publications/{opened.pk}/", {"title": "Denegado"}, "worker").status_code, 403)
-        self.assertEqual(self.get("/api/publications/catalogs/", "worker")[0].json()["projects"], [])
-        self.assertEqual(self.get("/api/organization/specialties/", "worker")[0].status_code, 403)
+        for role in ("worker", "outsider"):
+            catalog = self.get("/api/publications/catalogs/", role)[0].json()["projects"]
+            self.assertEqual(catalog, [{"id": project.pk, "code": project.code, "name": project.name}])
+            self.assertEqual(self.get("/api/organization/specialties/", role)[0].status_code, 200)
+
+    def test_open_project_by_availability_membership_or_team(self):
+        project = self.project()
+        path = f"/api/projects/{project.pk}/"
+        self.assertEqual(self.get(path, "worker")[0].status_code, 200)
+        self.assertEqual(self.get(path, "outsider")[0].status_code, 404)
+        member = ProjectMember.objects.create(project=project, worker=self.fixture.worker.worker, active=False)
+        self.assertEqual(self.get(path, "worker")[0].status_code, 404)
+        project.confidential = True
+        project.save(update_fields=["confidential"])
+        member.active = True
+        member.save(update_fields=["active"])
+        self.assertEqual(self.get(path, "worker")[0].status_code, 200)
+        member.delete()
+        self.assertEqual(self.get(path, "worker")[0].status_code, 404)
+        team = Team.objects.create(area=self.fixture.area, name="Equipo QA", active=True)
+        TeamMember.objects.create(team=team, worker=self.fixture.worker.worker, joined_date=self.fixture.today)
+        ProjectTeam.objects.create(project=project, team=team)
+        self.assertEqual(self.get(path, "worker")[0].status_code, 200)
 
     def test_publication_worker_list_query_count_does_not_grow_per_row(self):
         project = self.project()

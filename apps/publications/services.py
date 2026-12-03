@@ -5,7 +5,8 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from apps.organization.models import Specialty
 from apps.projects.models import Project, ProjectMember, ProjectState
-from apps.projects.services.access import require_admin, visible_projects
+from apps.projects.services.access import require_admin
+from apps.workers.services.areas import authorized_areas
 from apps.projects.services.audit import audit_actor
 
 from .models import ProjectPublication, PublicationAssignment, PublicationRequirement, PublicationState
@@ -73,7 +74,9 @@ def publication_queryset(user):
             )
         ),
     ).filter(
-        project_id__in=visible_projects(user).values("pk"),
+        project__area_id__in=authorized_areas(user.worker).values("pk"),
+        project__archived=False,
+        project__state_code__in=ProjectState.objects.filter(terminal=False).values("pk"),
         state=PublicationState.OPEN,
         opening_date__lte=today,
         closing_date__gte=today,
@@ -117,15 +120,13 @@ def list_publications(user, params):
 
 
 def publication_catalog(user):
-    projects = []
-    if user.global_role == "ADMINISTRADOR":
-        terminal = ProjectState.objects.filter(terminal=True).values("pk")
-        projects = list(
-            Project.objects.filter(archived=False)
-            .exclude(state_code__in=terminal)
-            .order_by("name")
-            .values("id", "code", "name")
-        )
+    terminal = ProjectState.objects.filter(terminal=True).values("pk")
+    projects = list(
+        Project.objects.filter(archived=False)
+        .exclude(state_code__in=terminal)
+        .order_by("name")
+        .values("id", "code", "name")
+    )
     return {
         "states": [{"code": code, "name": name} for code, name in PublicationState.choices],
         "levels": [1, 2, 3],
@@ -341,7 +342,10 @@ def apply_publication(user, publication_id):
     if worker is None:
         raise PermissionDenied("Cuenta no autorizada")
     if not ProjectPublication.objects.filter(
-        pk=publication_id, project_id__in=visible_projects(user).values("pk")
+        pk=publication_id,
+        project__area_id__in=authorized_areas(worker).values("pk"),
+        project__archived=False,
+        project__state_code__in=ProjectState.objects.filter(terminal=False).values("pk"),
     ).exists():
         raise NotFound("Publicación no disponible")
 

@@ -36,10 +36,11 @@ class ProfileResourceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 405)
         self.assertEqual(Specialty.objects.count(), 0)
 
-    def test_administrative_crud_stays_forbidden_to_worker(self):
+    def test_worker_can_read_specialties_and_only_admin_can_write(self):
         specialty = Specialty.objects.create(name="Civil QA")
-        for method, path in (("get", "organization/specialties/"), ("post", "organization/specialties/"),
-                             ("get", f"organization/specialties/{specialty.pk}/"),
+        for path in ("organization/specialties/", f"organization/specialties/{specialty.pk}/"):
+            self.assertEqual(self.request("get", path).status_code, 200)
+        for method, path in (("post", "organization/specialties/"),
                              ("patch", f"organization/specialties/{specialty.pk}/"),
                              ("delete", f"organization/specialties/{specialty.pk}/")):
             self.assertEqual(self.request(method, path, {"name": "No modificar"}).status_code, 403)
@@ -65,7 +66,7 @@ class ProfileResourceTests(unittest.TestCase):
                                    ("post", f"workers/{worker.pk}/specialties/", {}),
                                    ("post", "teams/teams/", {"name": "No crear"})):
             self.assertEqual(self.request(method, path, data).status_code, 403)
-        self.assertEqual(self.request("get", "workers/").status_code, 403)
+        self.assertEqual(self.request("get", "workers/").status_code, 200)
 
     def test_worker_area_and_active_filters_are_honored_without_touching_other_records(self):
         inactive = Worker.objects.create(area=self.fixture.other_area, code="QA-INACTIVE", first_names="Filtro",
@@ -98,6 +99,12 @@ class ProfileResourceTests(unittest.TestCase):
         self.assertEqual(added.status_code, 201)
         remove = f"teams/teams/{team.pk}/members/{added.json()['id']}/"
         self.assertEqual(self.request("delete", remove).status_code, 403)
+        self.assertEqual(self.request("delete", remove, role="admin").status_code, 400)
+        for account in (self.fixture.admin, self.fixture.outsider):
+            TeamMember.objects.create(team=team, worker=account.worker, joined_date=self.fixture.today)
         self.assertEqual(self.request("delete", remove, role="admin").status_code, 204)
-        self.assertEqual(self.request("get", path).json(), [])
-        self.assertEqual(len(self.request("get", path + "?all=1").json()), 1)
+        current = self.request("get", path).json()
+        self.assertEqual({item["worker"] for item in current}, {self.fixture.admin.worker_id, self.fixture.outsider.worker_id})
+        history = self.request("get", path + "?all=1").json()
+        self.assertEqual(len(history), 3)
+        self.assertIsNotNone(next(item for item in history if item["id"] == added.json()["id"])["left_date"])
