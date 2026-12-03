@@ -2,7 +2,7 @@ from django.db import transaction
 from django.db.models import F, Q
 from rest_framework.exceptions import NotFound, ValidationError
 
-from ..models import TaskDependency, TaskRelation
+from ..models import RelationOption, TaskDependency, TaskRelation
 from .access import project_for_user, require_admin, task_for_user, tasks_for_user
 from .activity import cursor_value
 from .audit import audit_actor, record_activity
@@ -56,6 +56,12 @@ def relation_candidates(user, project_id, task_id, query):
         excluded.update(successor if kind == "blocks" else predecessor for predecessor, successor in edges
                         if (predecessor if kind == "blocks" else successor) == task.pk)
         tasks = tasks.exclude(pk__in=excluded)
+    elif name := " ".join(query.get("name", "").split()).casefold():
+        linked = TaskRelation.objects.filter(project=project).filter(Q(left_task=task) | Q(right_task=task))
+        # Historical keys may contain internal runs of whitespace.
+        tasks = tasks.exclude(pk__in=[right if left == task.pk else left
+            for left, right, key in linked.values_list("left_task_id", "right_task_id", "name_key")
+            if " ".join(key.split()) == name])
     cursor = cursor_value(query.get("cursor"))
     if cursor:
         tasks = tasks.filter(pk__lt=cursor)
@@ -109,11 +115,14 @@ def manage_relation(user, project_id, task_id, data=None, relation_id=None):
             target = task_for_user(user, project, data["target_id"])
             if target.pk == task.pk:
                 raise ValidationError({"target_id": "Selecciona otra tarea"})
-            name = data["name"].strip()
+            name = " ".join(data["name"].split())
             if not name:
                 raise ValidationError({"name": "Indica el nombre de la relación"})
+            option, _ = RelationOption.objects.get_or_create(project=project, name_key=name.casefold(), defaults={"name": name})
+            name = option.name
             left, right = sorted((task.pk, target.pk))
-            if TaskRelation.objects.filter(project=project, left_task_id=left, right_task_id=right, name_key=name.casefold()).exists():
+            keys = TaskRelation.objects.filter(project=project, left_task_id=left, right_task_id=right).values_list("name_key", flat=True)
+            if any(" ".join(key.split()) == name.casefold() for key in keys):
                 raise ValidationError({"detail": "La relación ya existe"})
             TaskRelation.objects.create(project=project, left_task_id=left, right_task_id=right, name=name, name_key=name.casefold())
             action = "relation_added"

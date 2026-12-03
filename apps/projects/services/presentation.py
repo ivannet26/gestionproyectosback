@@ -1,7 +1,7 @@
 from collections import defaultdict
 from django.db.models import Q
 
-from ..models import ProjectMember, TaskAssignee, TaskDependency, TaskLabel
+from ..models import ProjectMember, TaskActivity, TaskAssignee, TaskDependency, TaskLabel
 from .statuses import configured_states
 from .scheduling import dependency_contract, schedule_value
 
@@ -84,6 +84,14 @@ def task_snapshots(tasks, project, user, *, with_order=True):
     for edge in dependencies:
         dependencies_by_task[edge.successor_id].append(edge.predecessor_id)
         links_by_task[edge.successor_id].append(dependency_contract(edge))
+    creators = {}
+    creation_events = (
+        TaskActivity.objects.filter(project=project, task__in=tasks, action="created")
+        .order_by("task_id", "id")
+        .values_list("task_id", "actor_name")
+    )
+    for task_id, actor_name in creation_events:
+        creators.setdefault(task_id, actor_name.strip() or None)
     snapshots = [
         task_snapshot_from_context(
             task, user, states, labels[task.pk], dependencies_by_task[task.pk],
@@ -96,6 +104,7 @@ def task_snapshots(tasks, project, user, *, with_order=True):
         for task in tasks
     ]
     for snapshot in snapshots:
+        snapshot["created_by_name"] = creators.get(snapshot["id"])
         snapshot["dependency_links"] = links_by_task[snapshot["id"]]
         snapshot["move_revision"] = move_revision
         snapshot["manual_position"] = str(positions[snapshot["id"]]) if snapshot["id"] in positions else None
@@ -127,6 +136,7 @@ def task_snapshot_from_context(
         "priority": task.priority,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
+        "quick_revision": task.quick_revision,
         "start_date": task.start_date,
         "due_date": task.due_date,
         "calendar_revision": str(task.calendar_revision),

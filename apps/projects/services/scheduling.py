@@ -16,6 +16,8 @@ SCHEDULE_FIELDS = ("start_date", "due_date", "calendar_precision", "start_time",
 
 
 def planned_window(task):
+    if task.start_date is None:
+        return None, None
     start = datetime.combine(task.start_date, task.start_time or time(), CALENDAR_ZONE)
     if task.due_date is None:
         return start, None
@@ -26,6 +28,8 @@ def planned_window(task):
 
 
 def schedule_value(task):
+    if task.start_date is None:
+        return None
     start, end = planned_window(task)
     if task.calendar_precision == "day":
         return {"precision": "day", "start": task.start_date.isoformat(),
@@ -80,6 +84,8 @@ def calendar_candidate(task, data):
 
 
 def validate_window(task):
+    if task.start_date is None and (task.due_date or task.calendar_precision == "hour"):
+        raise ValidationError({"start_date": "Define el inicio del intervalo."})
     if task.calendar_precision == "day" and (task.start_time is not None or task.due_time is not None):
         raise ValidationError({"schedule": "Una tarea de día completo no admite horas."})
     if task.calendar_precision == "hour" and (task.start_time is None or (task.due_date is None) != (task.due_time is None)):
@@ -95,11 +101,11 @@ def validate_family(project, task):
     start, end = planned_window(task)
     if task.parent_id:
         parent_start, parent_end = planned_window(Task.objects.get(pk=task.parent_id))
-        if start < parent_start or parent_end and (start >= parent_end or end and end > parent_end):
+        if start and parent_start and (start < parent_start or parent_end and (start >= parent_end or end and end > parent_end)):
             raise ValidationError({"schedule": "La propuesta debe quedar dentro del calendario del padre."})
     for child in Task.objects.filter(parent_id=task.pk, archived=False) if task.pk else []:
         child_start, child_end = planned_window(child)
-        if child_start < start or end and (child_start >= end or child_end and child_end > end):
+        if child_start and start and (child_start < start or end and (child_start >= end or child_end and child_end > end)):
             raise ValidationError({"schedule": "La propuesta dejaría subtareas fuera del calendario del padre."})
 
 

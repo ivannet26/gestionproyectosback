@@ -145,13 +145,13 @@ def publication_snapshot(publication, user):
     if not project_open:
         allowed_states.discard(PublicationState.OPEN)
     applied = getattr(publication, "applied", None)
-    project_member = getattr(publication, "project_member", False)
+    project_member = getattr(publication, "project_member", None)
     if user.global_role == "TRABAJADOR":
         if applied is None:
             applied = PublicationAssignment.objects.filter(
                 publication_id=publication.pk, worker_id=user.worker_id, cancelled=False,
             ).exists()
-        if not project_member:
+        if project_member is None:
             project_member = ProjectMember.objects.filter(
                 project=project, worker_id=user.worker_id, active=True
             ).exists()

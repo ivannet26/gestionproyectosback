@@ -26,7 +26,14 @@ from .views import (
 )
 
 
+from .quick_views import FavoritesView, TaskFavoriteView, TaskOperationView, TaskUndoView, RelationOptionsView
+
 urlpatterns = [
+    path("favorites/", FavoritesView.as_view()),
+    path("<int:project_id>/tasks/<int:task_id>/favorite/", TaskFavoriteView.as_view()),
+    path("<int:project_id>/tasks/<int:task_id>/relation-options/", RelationOptionsView.as_view()),
+    path("<int:project_id>/tasks/<int:task_id>/operations/", TaskOperationView.as_view()),
+    path("<int:project_id>/tasks/<int:task_id>/operations/<uuid:key>/undo/", TaskUndoView.as_view()),
     path("", ProjectListView.as_view()),
     path("catalogs/", ProjectCatalogView.as_view()),
     path("areas/", ProjectAreasView.as_view()),

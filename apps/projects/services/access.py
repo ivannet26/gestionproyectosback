@@ -45,27 +45,28 @@ def can_supervise_project(user, area_id, *, is_member, project_role):
     )
 
 
-def visible_projects(user):
+def visible_projects(user, *, assigned_only=False):
     projects = Project.objects.filter(archived=False)
     if user.global_role == "ADMINISTRADOR":
         return projects
     if user.global_role != "TRABAJADOR":
         raise PermissionDenied("Cuenta no autorizada")
     areas = authorized_areas(user.worker).values_list("pk", flat=True)
-    members = ProjectMember.objects.filter(project_id=OuterRef("pk"), worker_id=user.worker_id, active=True)
+    members = ProjectMember.objects.filter(project_id=OuterRef("pk"), worker_id=user.worker_id)
     assigned_teams = ProjectTeam.objects.filter(
         project_id=OuterRef("pk"),
         team__members__worker_id=user.worker_id,
         team__members__left_date__isnull=True,
     )
-    return (
-        projects.annotate(
-            is_member=Exists(members),
-            is_team_member=Exists(assigned_teams),
-        )
-        .filter(area_id__in=areas)
-        .filter(Q(is_member=True) | Q(is_team_member=True))
+    projects = projects.filter(area_id__in=areas).annotate(
+        is_member=Exists(members.filter(active=True)),
+        is_team_member=Exists(assigned_teams),
     )
+    access = Q(is_member=True) | Q(is_team_member=True)
+    if not assigned_only:
+        projects = projects.alias(revoked_member=Exists(members.filter(active=False)))
+        access |= Q(available=True, confidential=False, revoked_member=False)
+    return projects.filter(access)
 
 
 def project_for_user(user, project_id, lock=False):

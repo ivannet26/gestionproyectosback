@@ -18,7 +18,7 @@ from apps.workers.services.areas import area_summaries, area_summary
 from apps.projects.models import (
     Project, ProjectFavorite, ProjectMember, ProjectRequirement, ProjectState, ProjectTaskStatus, ProjectType,
     Task, TaskAssignee, TaskDependency, TaskLabel, TaskState, TaskTransition, TaskStateDefinition, TaskStatusTemplate, TaskActivity, TaskRelation,
-    ProjectTeam, TaskOrder,
+    ProjectTeam, TaskOrder, Tema,
 )
 from . import test_projects
 
@@ -28,7 +28,7 @@ class PerformanceRegressionTests(unittest.TestCase):
         Area, Specialty, Worker, WorkerArea, Team, TeamMember, User, Role, UserRole, AuthToken, Invitation, RecoveryRequest, AuthThrottle,
         ProjectType, ProjectState, TaskState, TaskTransition, Project, ProjectFavorite, ProjectMember, ProjectRequirement,
         ProjectTaskStatus, TaskStateDefinition, TaskStatusTemplate, Task, TaskAssignee, TaskDependency, TaskLabel, TaskRelation, TaskActivity,
-        ProjectTeam, TaskOrder,
+        ProjectTeam, TaskOrder, Tema,
     ]
 
     @classmethod
@@ -58,6 +58,8 @@ class PerformanceRegressionTests(unittest.TestCase):
         self.atomic.__enter__()
         self.fixture = test_projects.ProjectFlowTests()
         self.fixture.setUp()
+        for theme_id in (1, 6):
+            Tema.objects.create(id=theme_id, color="#737373", icono="star")
         self.tokens = {
             name: issue_access(getattr(self.fixture, name), timezone.now() + timedelta(hours=1))
             for name in ("admin", "worker", "outsider")
