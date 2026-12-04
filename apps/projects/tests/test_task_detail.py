@@ -14,6 +14,7 @@ from . import test_projects as fixtures
 
 class TaskDetailTests(unittest.TestCase):
     setUpClass = classmethod(fixtures.ProjectFlowTests.setUpClass.__func__)
+
     tearDownClass = classmethod(fixtures.ProjectFlowTests.tearDownClass.__func__)
     setUp = fixtures.ProjectFlowTests.setUp
     tearDown = fixtures.ProjectFlowTests.tearDown
@@ -126,7 +127,7 @@ class TaskDetailTests(unittest.TestCase):
         self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "SS"}, self.admin).status_code, 201)
         self.assertEqual(self.request("get", root + "relations/", user=self.admin).json()["items"][0]["kind"], "blocks")
         self.assertEqual(self.request("get", f"{project.pk}/tasks/{second.pk}/relations/", user=self.admin).json()["items"][0]["kind"], "blocked_by")
-        self.assertEqual(self.request("post", root + "dependencies/", {"predecessor_id": second.pk}, self.admin).status_code, 400)
+        self.assertEqual(self.request("post", root + "dependencies/", {"predecessor_id": second.pk, "dependency_type": "FS"}, self.admin).status_code, 400)
 
     def test_permissions_revocation_and_history_immutability(self):
         project = self.assigned_project(worker_edit=False)

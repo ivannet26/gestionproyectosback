@@ -20,7 +20,7 @@ _cached_state_index = {}
 
 
 def visible_project_ids(user):
-    return list(visible_projects(user).values_list("pk", flat=True))
+    return list(visible_projects(user, assigned_only=True).values_list("pk", flat=True))
 
 
 def assigned_tasks(user):

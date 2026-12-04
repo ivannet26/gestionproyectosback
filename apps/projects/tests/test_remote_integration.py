@@ -7,7 +7,8 @@ from django.utils import timezone
 
 from apps.authentication.models import AuthToken
 from apps.authentication.tokens import InvalidToken, consume_stored, digest_token, issue_stored
-from apps.projects.models import TaskOrder
+from apps.projects.models import ProjectMember, ProjectTeam, TaskActivity, TaskOrder
+from apps.teams.models import Team, TeamMember
 from apps.publications.models import ProjectPublication, PublicationAssignment, PublicationRequirement
 from . import test_performance as performance
 
@@ -39,9 +40,14 @@ class RemoteIntegrationTests(unittest.TestCase):
         project = self.project()
         task = self.task(project, 1)
         TaskOrder.objects.create(task=task, position=2048)
+        TaskActivity.objects.create(
+            project=project, task=task, operation_id="00000000-0000-4000-8000-000000000001",
+            actor_id=self.fixture.admin.pk, actor_name="Creadora QA", action="created",
+        )
         listing = self.get(f"/api/projects/{project.pk}/tasks/")[0].json()[0]
         detail = self.get(f"/api/projects/{project.pk}/tasks/{task.pk}/")[0].json()["task"]
-        for field in ("move_revision", "manual_position", "calendar_revision", "parent_id", "state_code"):
+        self.assertEqual(detail["created_by_name"], "Creadora QA")
+        for field in ("move_revision", "manual_position", "calendar_revision", "parent_id", "state_code", "created_by_name"):
             self.assertEqual(detail[field], listing[field], field)
         moved = self.send("post", f"/api/projects/{project.pk}/tasks/{task.pk}/move/", {
             "state_code": "EN_CURSO", "before_id": None, "expected_revision": detail["move_revision"],
@@ -94,8 +100,29 @@ class RemoteIntegrationTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in worker.json()], [opened.pk])
         self.assertEqual(self.get("/api/publications/", "outsider")[0].json(), [])
         self.assertEqual(self.send("patch", f"/api/publications/{opened.pk}/", {"title": "Denegado"}, "worker").status_code, 403)
-        self.assertEqual(self.get("/api/publications/catalogs/", "worker")[0].json()["projects"], [])
-        self.assertEqual(self.get("/api/organization/specialties/", "worker")[0].status_code, 403)
+        for role in ("worker", "outsider"):
+            catalog = self.get("/api/publications/catalogs/", role)[0].json()["projects"]
+            self.assertEqual(catalog, [{"id": project.pk, "code": project.code, "name": project.name}])
+            self.assertEqual(self.get("/api/organization/specialties/", role)[0].status_code, 200)
+
+    def test_open_project_by_availability_membership_or_team(self):
+        project = self.project()
+        path = f"/api/projects/{project.pk}/"
+        self.assertEqual(self.get(path, "worker")[0].status_code, 200)
+        self.assertEqual(self.get(path, "outsider")[0].status_code, 404)
+        member = ProjectMember.objects.create(project=project, worker=self.fixture.worker.worker, active=False)
+        self.assertEqual(self.get(path, "worker")[0].status_code, 404)
+        project.confidential = True
+        project.save(update_fields=["confidential"])
+        member.active = True
+        member.save(update_fields=["active"])
+        self.assertEqual(self.get(path, "worker")[0].status_code, 200)
+        member.delete()
+        self.assertEqual(self.get(path, "worker")[0].status_code, 404)
+        team = Team.objects.create(area=self.fixture.area, name="Equipo QA", active=True)
+        TeamMember.objects.create(team=team, worker=self.fixture.worker.worker, joined_date=self.fixture.today)
+        ProjectTeam.objects.create(project=project, team=team)
+        self.assertEqual(self.get(path, "worker")[0].status_code, 200)
 
     def test_publication_worker_list_query_count_does_not_grow_per_row(self):
         project = self.project()

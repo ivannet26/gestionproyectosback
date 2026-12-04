@@ -58,6 +58,8 @@ class PerformanceRegressionTests(unittest.TestCase):
         self.atomic.__enter__()
         self.fixture = test_projects.ProjectFlowTests()
         self.fixture.setUp()
+        for theme_id in (1, 6):
+            Tema.objects.create(id=theme_id, color="#737373", icono="star")
         self.tokens = {
             name: issue_access(getattr(self.fixture, name), timezone.now() + timedelta(hours=1))
             for name in ("admin", "worker", "outsider")

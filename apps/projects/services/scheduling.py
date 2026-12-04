@@ -14,7 +14,7 @@ SCHEDULE_FIELDS = ("start_date", "due_date")
 def schedule_value(task):
     return {
         "precision": "day",
-        "start": task.start_date.isoformat(),
+        "start": task.start_date.isoformat() if task.start_date else None,
         "end": task.due_date.isoformat() if task.due_date else None,
         "timezone": "America/Lima",
     }
@@ -47,19 +47,27 @@ def calendar_candidate(task, data):
 
 
 def validate_window(task):
+    if task.start_date is None:
+        if task.due_date is not None:
+            raise ValidationError({"schedule": "Define el inicio del intervalo."})
+        return
     if task.due_date and task.due_date < task.start_date:
         raise ValidationError({"schedule": "La fecha final no puede preceder al inicio."})
 
 
 def validate_family(project, task):
+    if task.start_date is None:
+        return
     if task.parent_id:
         parent = Task.objects.get(pk=task.parent_id)
-        outside = task.start_date < parent.start_date or (
+        outside = (parent.start_date is not None and task.start_date < parent.start_date) or (
             parent.due_date and (task.start_date > parent.due_date or task.due_date and task.due_date > parent.due_date)
         )
         if outside:
             raise ValidationError({"schedule": "La propuesta debe quedar dentro del calendario del padre."})
     for child in Task.objects.filter(parent_id=task.pk) if task.pk else []:
+        if child.start_date is None:
+            continue
         outside = child.start_date < task.start_date or (
             task.due_date and (child.start_date > task.due_date or child.due_date and child.due_date > task.due_date)
         )

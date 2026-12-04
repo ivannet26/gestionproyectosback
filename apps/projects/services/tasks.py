@@ -20,13 +20,17 @@ def editable_project(project):
 
 
 def validate_dates(project, start_date, due_date, parent=None, task=None):
+    if start_date is None:
+        if due_date:
+            raise ValidationError({"start_date": "Define el inicio del intervalo."})
+        return
     if due_date and (due_date < start_date or (project.end_date and due_date > project.end_date)):
         raise ValidationError({"due_date": "La fecha límite queda fuera del periodo permitido"})
     if project.end_date and start_date > project.end_date:
         raise ValidationError({"start_date": "La tarea debe respetar el fin del proyecto"})
     if project.start_date and start_date < project.start_date:
         raise ValidationError({"start_date": "La tarea debe respetar el inicio del proyecto"})
-    if parent and start_date < parent.start_date:
+    if parent and parent.start_date and start_date < parent.start_date:
         raise ValidationError({"start_date": "La subtarea debe respetar el inicio de su tarea padre"})
     if parent and parent.due_date and (start_date > parent.due_date or due_date and due_date > parent.due_date):
         raise ValidationError({"due_date": "La subtarea debe quedar dentro del periodo de su tarea padre"})
@@ -94,7 +98,7 @@ def create_task(user, project_id, data):
         if schedule is not None:
             data = {**data, "start_date": schedule.start_date, "due_date": schedule.due_date}
         today = timezone.localdate()
-        start_date = data.get("start_date") or max(today, parent.start_date if parent else project.start_date or today)
+        start_date = data.get("start_date") or max(today, (parent.start_date if parent else project.start_date) or today)
         if start_date < today:
             raise ValidationError({"start_date": "Las tareas nuevas deben iniciar hoy o después"})
         if data.get("due_date") and data["due_date"] < today:

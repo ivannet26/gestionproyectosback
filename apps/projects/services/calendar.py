@@ -27,7 +27,9 @@ class CalendarIntentExpired(APIException):
 
 
 def calendar_revision(task):
-    payload = f"{task.start_date.isoformat()}|{task.due_date.isoformat() if task.due_date else ''}"
+    start = task.start_date.isoformat() if task.start_date else ""
+    due = task.due_date.isoformat() if task.due_date else ""
+    payload = f"{start}|{due}"
     return int.from_bytes(hashlib.sha256(payload.encode()).digest()[:6], "big") or 1
 
 

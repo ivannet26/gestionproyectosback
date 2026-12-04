@@ -1,3 +1,6 @@
+import hashlib
+import json
+
 from django.db import models
 from django.utils import timezone
 
@@ -74,6 +77,7 @@ class Project(models.Model):
 
 
 class ProjectFavorite(models.Model):
+    added_at = models.DateTimeField(default=timezone.now)
     user = models.ForeignKey(
         "autenticacion.User", on_delete=models.CASCADE, db_constraint=False, db_column="usuario_id"
     )
@@ -118,12 +122,27 @@ class Task(models.Model):
     responsible = models.ForeignKey(Worker, null=True, on_delete=models.DO_NOTHING, db_column="responsable_id")
     state_code = models.CharField(max_length=20, db_column="estado_codigo")
     priority = models.PositiveSmallIntegerField(null=True, default=3, db_column="prioridad")
-    start_date = models.DateField(db_column="fecha_inicio")
+    start_date = models.DateField(null=True, db_column="fecha_inicio")
     due_date = models.DateField(null=True, db_column="fecha_fin")
     estimated_minutes = models.PositiveIntegerField(null=True, blank=True, db_column="duracion_estimada_minutos")
     progress = models.DecimalField(max_digits=5, decimal_places=2, default=0, db_column="avance")
     created_at = models.DateTimeField(default=timezone.now, db_column="creado_en")
     updated_at = models.DateTimeField(default=timezone.now, db_column="actualizado_en")
+
+    @property
+    def quick_revision(self):
+        values = [
+            self.updated_at.isoformat(),
+            self.start_date.isoformat() if self.start_date else None,
+            self.due_date.isoformat() if self.due_date else None,
+            self.name,
+            self.description,
+            self.state_code,
+            self.priority,
+            self.responsible_id,
+            self.estimated_minutes,
+        ]
+        return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
     class Meta:
         managed = False
@@ -284,3 +303,32 @@ class TaskCalendarIntent(models.Model):
         db_table = "actividad_calendario_intento"
         constraints = [models.UniqueConstraint(fields=["actor", "task", "operation", "key"], name="uq_calendario_intento")]
         indexes = [models.Index(fields=["expires_at", "status"], name="ix_calendario_caducidad")]
+
+
+class TaskFavorite(models.Model):
+    user = models.ForeignKey("autenticacion.User", on_delete=models.CASCADE, db_constraint=False)
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, db_constraint=False)
+    added_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "task"], name="uq_task_favorite_user")]
+
+
+class RelationOption(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, db_constraint=False)
+    name = models.CharField(max_length=70)
+    name_key = models.CharField(max_length=210)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["project", "name_key"], name="uq_project_relation_option")]
+
+
+class QuickTaskOperation(models.Model):
+    id = models.UUIDField(primary_key=True)
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, db_constraint=False)
+    user = models.ForeignKey("autenticacion.User", on_delete=models.CASCADE, db_constraint=False)
+    action = models.CharField(max_length=12)
+    before = models.JSONField()
+    revision = models.CharField(max_length=100)
+    expires = models.DateTimeField(db_index=True)
+    undone = models.BooleanField(default=False)
