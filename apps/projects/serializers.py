@@ -9,6 +9,10 @@ from apps.pagination import ListQuerySerializer
 from .services.state_categories import CATEGORIES
 
 
+class ProjectContributionSerializer(StrictSerializer):
+    worker_contribute = serializers.BooleanField(required=True)
+
+
 class ProjectFavoriteSerializer(StrictSerializer):
     is_favorite = serializers.BooleanField()
 

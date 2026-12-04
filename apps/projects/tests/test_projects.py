@@ -35,7 +35,7 @@ from apps.projects.models import (
     TaskRelation,
     RelationOption,
     TaskCalendarIntent,
-    ProjectTeam, TaskOrder,
+    ProjectTeam, TaskOrder, Tema,
 )
 from apps.projects.serializers import ProjectCreateSerializer
 from apps.projects.services.projects import create_project
@@ -59,6 +59,7 @@ class ProjectFlowTests(unittest.TestCase):
             Role,
             UserRole,
             AuthToken,
+            Tema,
             ProjectType,
             ProjectState,
             TaskState,
@@ -209,6 +210,38 @@ class ProjectFlowTests(unittest.TestCase):
         ):
             with self.subTest(method=method, path=path):
                 self.assertEqual(self.request(method, path, data).status_code, 401)
+
+    def test_available_notice_is_scoped_by_area_until_a_participant_is_added(self):
+        project = self.project()
+        path = "?available=true&associated=false"
+        for user, visible in ((self.admin, True), (self.worker, True), (self.outsider, False)):
+            response = self.request("get", path, user=user)
+            self.assertEqual(response.status_code, 200)
+            ids = [item["id"] for item in response.json()["results"]]
+            self.assertEqual(project.pk in ids, visible)
+
+        added = self.request("post", f"{project.pk}/members/", {
+            "participant_source": "workers", "worker_ids": [self.worker.worker_id],
+        }, self.admin)
+        self.assertEqual(added.status_code, 200, added.content)
+        self.assertTrue(added.json()["has_associated_workers"])
+        self.assertEqual(self.request("get", path, user=self.worker).json()["results"], [])
+        associated = self.request("get", "?associated=true", user=self.worker).json()["results"]
+        self.assertEqual([item["id"] for item in associated], [project.pk])
+
+    def test_admin_can_change_project_contribution_after_creation(self):
+        project = self.assigned_project(worker_contribute=True)
+        path = f"{project.pk}/contribution/"
+        denied = self.request("put", path, {"worker_contribute": False}, self.worker)
+        self.assertEqual(denied.status_code, 403)
+        project.refresh_from_db()
+        self.assertTrue(project.worker_create and project.worker_state)
+        for enabled in (False, True):
+            response = self.request("put", path, {"worker_contribute": enabled}, self.admin)
+            self.assertEqual(response.status_code, 200, response.content)
+            project.refresh_from_db()
+            self.assertEqual((project.worker_create, project.worker_state), (enabled, enabled))
+            self.assertFalse(project.worker_edit)
 
     def test_available_creation_persists_areas_defaults_and_server_start_without_requirements(self):
         project = self.project()

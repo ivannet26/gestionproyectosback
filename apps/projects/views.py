@@ -19,6 +19,7 @@ from .serializers import (
     MyWorkUpcomingQuerySerializer,
     MyWorkUpcomingResponseSerializer,
     ProjectCreateSerializer,
+    ProjectContributionSerializer,
     ProjectListQuerySerializer,
     ProjectFavoriteSerializer,
     ProjectMetricsQuerySerializer,
@@ -43,7 +44,7 @@ from .services.favorites import set_project_favorite
 from .services.listings import project_area_page, project_page
 from .services.my_work import my_work_page, my_work_priorities, my_work_summary, my_work_upcoming
 from .services.presentation import task_snapshot, task_snapshots
-from .services.projects import add_project_participants, create_project, project_snapshot, set_project_member_role, worker_candidates
+from .services.projects import add_project_participants, create_project, project_snapshot, set_project_contribution, set_project_member_role, worker_candidates
 from .services.tasks import change_task_state, create_task, edit_task, manage_dependency
 from .services.statuses import catalog_states, configure_task_states, status_configuration
 from .services.state_templates import project_templates, save_template
@@ -137,6 +138,16 @@ class ProjectMemberRoleView(ProjectApiView):
             request.user, project_id, worker_id, serializer.validated_data["role"]
         )
         return Response(participants)
+
+
+class ProjectContributionView(ProjectApiView):
+    serializer_class = ProjectContributionSerializer
+
+    def put(self, request, project_id):
+        serializer = self.serializer_class(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        project = set_project_contribution(request.user, project_id, serializer.validated_data["worker_contribute"])
+        return Response(project_snapshot(project, request.user, detailed=True))
 
 
 class ProjectMembersView(ProjectApiView):
