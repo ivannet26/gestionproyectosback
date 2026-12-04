@@ -7,7 +7,7 @@ from django.db import connection
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from apps.projects.models import Task, TaskActivity, TaskCalendarIntent, TaskDependency, Tema
+from apps.projects.models import Task, TaskActivity, TaskCalendarIntent, TaskDependency
 from apps.projects.services.scheduling import planned_window, schedule_value
 from . import test_projects as fixtures
 
@@ -27,12 +27,7 @@ class SchedulingContractTests(unittest.TestCase):
     setUp = fixtures.ProjectFlowTests.setUp
     tearDown = fixtures.ProjectFlowTests.tearDown
 
-    @classmethod
-    def setUpClass(cls):
-        fixtures.ProjectFlowTests.setUpClass.__func__(cls)
-        with connection.schema_editor() as editor:
-            editor.create_model(Tema)
-        cls.tables.append(Tema)
+    setUpClass = classmethod(fixtures.ProjectFlowTests.setUpClass.__func__)
 
     tearDownClass = classmethod(fixtures.ProjectFlowTests.tearDownClass.__func__)
 

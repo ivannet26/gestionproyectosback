@@ -10,7 +10,7 @@ from rest_framework.exceptions import APIException, ValidationError
 from ..models import ProjectTaskStatus, Task, TaskState, TaskStateDefinition, TaskTransition, Tema
 from .access import project_for_user, require_admin
 from .audit import audit_actor, record_activity
-from .state_categories import CATEGORIES, DEFAULT_TEMA_IDS, LEGACY_CATEGORIES, LEGACY_TEMA_IDS
+from .state_categories import CATEGORIES, DEFAULT_TEMA_IDS, LEGACY_CATEGORIES, LEGACY_TEMA_IDS, definition_rules
 
 
 STANDARD_NAMES = {"PENDIENTE": "PENDIENTE", "EN_CURSO": "EN CURSO", "COMPLETADA": "CERRADO"}
@@ -161,20 +161,28 @@ def category_mapping(previous, states, usage):
 
 
 def reassign_tasks(project, previous, states, mapping):
+    from .scheduling import prepare_state_change
     old, current = {state["code"]: state for state in previous}, {state["code"]: state for state in states}
+    rules = definition_rules(project)
     for source, target in sorted(mapping.items(), key=lambda item: item[0] != item[1]):
         comparable = ("code", "name", "category", "tema_id")
         if {key: old[source].get(key) for key in comparable} == {key: current[target].get(key) for key in comparable}:
             continue
         tasks = Task.objects.filter(project=project, state_code=source)
         ids = list(tasks.values_list("pk", flat=True)) if connection.vendor != "mysql" or source == target else []
-        from .scheduling import prepare_state_change
-        for task in tasks:
-            candidate = prepare_state_change(project, task, target)
-            Task.objects.filter(pk=task.pk).update(
-                state_code=target, updated_at=timezone.now(),
-                actual_started_at=candidate.actual_started_at, actual_finished_at=candidate.actual_finished_at,
-            )
+        if source == target:
+            rule = rules.get(target, target)
+            updates = {"updated_at": timezone.now()}
+            if rule in ("PENDIENTE", "CANCELADA", "COMPLETADA"):
+                updates["progress"] = 100 if rule == "COMPLETADA" else 0
+            tasks.update(**updates)
+        else:
+            for task in tasks.order_by("pk"):
+                candidate = prepare_state_change(project, task, target, rules)
+                Task.objects.filter(pk=task.pk).update(
+                    state_code=target, updated_at=timezone.now(), progress=candidate.progress,
+                    actual_started_at=candidate.actual_started_at, actual_finished_at=candidate.actual_finished_at,
+                )
         for task_id in ids:
             record_activity(Task(pk=task_id, project_id=project.pk), "changed", field="state_code", old=old[source], new=current[target])
 

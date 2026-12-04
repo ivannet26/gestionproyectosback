@@ -2,7 +2,6 @@ from datetime import timedelta
 import hashlib
 import json
 
-from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -52,20 +51,7 @@ def begin_calendar_edit(user, task, data):
     fingerprint = payload_fingerprint(data)
     scope = {"actor": user, "task": task, "operation": "calendar_patch", "key": data["calendar_intent_id"]}
     existing = TaskCalendarIntent.objects.select_for_update().filter(**scope).first()
-    if existing is None:
-        try:
-            with transaction.atomic():
-                existing = TaskCalendarIntent.objects.create(
-                    **scope, payload_hash=fingerprint, expected_revision=data["expected_calendar_revision"],
-                    expires_at=timezone.now() + INTENT_LIFETIME,
-                )
-            created = True
-        except IntegrityError:
-            existing = TaskCalendarIntent.objects.select_for_update().get(**scope)
-            created = False
-    else:
-        created = False
-    if not created:
+    if existing is not None:
         if existing.payload_hash != fingerprint:
             raise CalendarConflict("calendar_intent_reused", "La clave ya identifica otro contenido; no se ha aplicado la edición.")
         if existing.expires_at <= timezone.now() or existing.status == "expired":
@@ -77,12 +63,16 @@ def begin_calendar_edit(user, task, data):
     if task.calendar_revision != data["expected_calendar_revision"]:
         raise CalendarConflict("calendar_revision_conflict", "El calendario cambió; consulta la versión actual antes de editar.",
                                calendar_revision=str(task.calendar_revision))
-    return existing, False
+    # edit_task holds the task lock until the edit and its receipt commit together.
+    return TaskCalendarIntent(
+        **scope, payload_hash=fingerprint, expected_revision=task.calendar_revision,
+        expires_at=timezone.now() + INTENT_LIFETIME,
+    ), False
 
 
 def finish_calendar_edit(task, intent):
     intent.status = "succeeded"
     intent.applied_revision = task.calendar_revision
-    intent.save(update_fields=["status", "applied_revision"])
+    intent.save(force_insert=True)
     receipt(task, intent, False)
 

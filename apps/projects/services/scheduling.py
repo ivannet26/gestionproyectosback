@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from ..models import Task, TaskDependency
-from .state_categories import state_rule
+from .state_categories import definition_rules
 
 
 CALENDAR_ZONE = ZoneInfo("America/Lima")
@@ -109,20 +109,22 @@ def validate_family(project, task):
             raise ValidationError({"schedule": "La propuesta dejaría subtareas fuera del calendario del padre."})
 
 
-def execution_rule(project, code):
+def execution_rule(rules, code):
     if code == "CANCELADA":
         return "cancelled"
-    rule = state_rule(project, code)
+    rule = rules.get(code, code)
     return "finished" if rule == "COMPLETADA" else "pending" if rule == "PENDIENTE" else "blocked" if code == "BLOQUEADA" else "started"
 
 
-def execution_candidate(project, task, target):
+def execution_candidate(project, task, target, rules=None):
     candidate = copy(task)
     if task.state_code == target:
         return candidate
-    rule = execution_rule(project, target)
+    if rules is None:
+        rules = definition_rules(project)
+    rule = execution_rule(rules, target)
     now = timezone.now()
-    if execution_rule(project, task.state_code) == rule:
+    if execution_rule(rules, task.state_code) == rule:
         candidate.state_code = target
         return candidate
     if rule == "pending":
@@ -140,11 +142,11 @@ def execution_candidate(project, task, target):
     return candidate
 
 
-def event_pending(task, side):
+def event_pending(task, side, rules):
     actual = task.actual_started_at if side == "S" else task.actual_finished_at
     if actual is not None:
         return False
-    rule = execution_rule(task.project, task.state_code)
+    rule = execution_rule(rules, task.state_code)
     return rule in ("pending", "blocked") if side == "S" else rule not in ("finished", "cancelled")
 
 
@@ -180,7 +182,8 @@ def validate_edge(predecessor, successor, kind, *, planning=True, execution=True
 def validate_incident(task, *, previous, events=False):
     edges = TaskDependency.objects.filter(project_id=task.project_id, dependency_type__isnull=False).filter(
         Q(predecessor_id=task.pk) | Q(successor_id=task.pk)
-    ).select_related("predecessor__project", "successor__project")
+    ).select_related("predecessor", "successor")
+    rules = None
     for edge in edges:
         predecessor = task if edge.predecessor_id == task.pk else edge.predecessor
         successor = task if edge.successor_id == task.pk else edge.successor
@@ -196,14 +199,24 @@ def validate_incident(task, *, previous, events=False):
                 validate_edge(predecessor, successor, edge.dependency_type, planning=False)
         else:
             was_valid = not edge_problems(before_predecessor, before_successor, edge.dependency_type, execution=False)
-            if event_pending(successor, edge.dependency_type[1]) or was_valid:
+            if not was_valid and rules is None:
+                rules = definition_rules(task.project_id)
+            if was_valid or event_pending(successor, edge.dependency_type[1], rules):
                 validate_edge(predecessor, successor, edge.dependency_type, execution=False)
 
 
 
-def prepare_state_change(project, task, target):
-    candidate = execution_candidate(project, task, target)
-    validate_incident(candidate, previous=task, events=True)
+def prepare_state_change(project, task, target, rules=None):
+    rules = definition_rules(project) if rules is None else rules
+    candidate = execution_candidate(project, task, target, rules)
+    origin = rules.get(task.state_code, task.state_code)
+    destination = rules.get(target, target)
+    if destination == "COMPLETADA":
+        candidate.progress = 100
+    elif destination in ("PENDIENTE", "CANCELADA") or origin in ("COMPLETADA", "CANCELADA"):
+        candidate.progress = 0
+    if (candidate.actual_started_at, candidate.actual_finished_at) != (task.actual_started_at, task.actual_finished_at):
+        validate_incident(candidate, previous=task, events=True)
     return candidate
 
 

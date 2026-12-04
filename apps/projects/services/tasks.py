@@ -142,47 +142,51 @@ def edit_task(user, project_id, task_id, data):
     with audit_actor(user), transaction.atomic():
         project = project_for_user(user, project_id, lock=True)
         task = task_for_user(user, project, task_id, lock=True)
+        task.project = project
         require_task_permission(user, project, task, "worker_edit")
         editable_project(project)
         if "responsible_id" in data or "responsible_ids" in data or "description" in data:
             require_admin(user)
-        from .calendar import begin_calendar_edit, finish_calendar_edit
+        from .calendar import CALENDAR_FIELDS, PRECONDITIONS, begin_calendar_edit, finish_calendar_edit
         intent, replayed = begin_calendar_edit(user, task, data)
         if replayed:
             return task
-        before = activity_values(task)
+        dates_only = intent is not None and data.keys() <= CALENDAR_FIELDS | PRECONDITIONS | {"reason"}
+        before = None if dates_only and connection.vendor == "mysql" else activity_values(task)
         estimate = data.get("estimated_minutes")
         if estimate is not None and (isinstance(estimate, bool) or not isinstance(estimate, int) or not 1 <= estimate <= 2147483647):
             raise ValidationError({"estimated_minutes": "Indica minutos enteros positivos o null"})
-        candidate = calendar_candidate(task, data)
-        parent = task.parent if task.parent_id else None
-        validate_dates(project, candidate.start_date, candidate.due_date, parent=parent, task=task)
-        if {"schedule", "start_date", "due_date"} & data.keys():
-            validate_family(project, candidate)
-            validate_incident(candidate, previous=task)
-        assignee_ids = requested_assignees(data, task)
-        validate_assignees(project, assignee_ids, state_rule(project, task.state_code),
-                           "responsible_ids" if "responsible_ids" in data else "responsible_id")
-        calendar_changed = any(getattr(candidate, key) != getattr(task, key) for key in SCHEDULE_FIELDS)
-        if intent and not calendar_changed and set(data) <= {"schedule", "start_date", "due_date", "expected_calendar_revision", "calendar_intent_id"}:
+        candidate = calendar_candidate(task, data) if intent else task
+        calendar_changes = [field for field in SCHEDULE_FIELDS if getattr(candidate, field) != getattr(task, field)]
+        if dates_only and not calendar_changes:
             finish_calendar_edit(task, intent)
             return task
-        if calendar_changed:
+        if calendar_changes:
+            validate_dates(project, candidate.start_date, candidate.due_date)
+            validate_family(project, candidate)
+            validate_incident(candidate, previous=task)
             from .calendar import CalendarConflict
             if task.calendar_revision >= 9223372036854775807:
                 raise CalendarConflict("calendar_revision_exhausted", "La revisión de calendario requiere revisión operativa.")
             task.calendar_revision += 1
-        task.responsible_id = primary_assignee(assignee_ids, task)
-        for field in ("name", "description", "priority", "start_date", "due_date", "estimated_minutes"):
+        assignee_ids = None
+        if {"responsible_id", "responsible_ids"} & data.keys():
+            assignee_ids = requested_assignees(data)
+            validate_assignees(project, assignee_ids, task.state_code,
+                               "responsible_ids" if "responsible_ids" in data else "responsible_id")
+            task.responsible_id = primary_assignee(assignee_ids, task)
+        for field in ("name", "description", "priority", "estimated_minutes"):
             if field in data:
                 setattr(task, field, data[field])
-        for field in SCHEDULE_FIELDS:
+        for field in calendar_changes:
             setattr(task, field, getattr(candidate, field))
         task.updated_at = timezone.now()
-        task.save()
-        save_assignees(task, assignee_ids)
+        task.save(update_fields=[*calendar_changes, "calendar_revision", "updated_at"] if dates_only else None)
+        if assignee_ids is not None:
+            save_assignees(task, assignee_ids)
         save_labels(task, data)
-        record_changes(task, before, activity_values(task))
+        if before is not None:
+            record_changes(task, before, activity_values(task))
         if intent:
             task.refresh_from_db(fields=[*SCHEDULE_FIELDS, "calendar_revision", "updated_at"])
             finish_calendar_edit(task, intent)
@@ -225,22 +229,16 @@ def validate_transition(user, project, task, target, reason, context=None, *, di
         require_configured_state(project, target)
     elif target not in context["states"]:
         raise ValidationError({"state_code": "El estado no está habilitado en este proyecto"})
-    prepare_state_change(project, task, target)
 
 
 def apply_state_change(project, task, target, reason, nested=False, before=None, *, direct=False):
-    before = before or activity_values(task)
-    rules = definition_rules(project)
-    origin = rules.get(task.state_code, task.state_code)
-    destination = rules.get(target, target)
+    if before is None and connection.vendor != "mysql":
+        before = activity_values(task)
     candidate = prepare_state_change(project, task, target)
     task.actual_started_at = candidate.actual_started_at
     task.actual_finished_at = candidate.actual_finished_at
     task.state_code = target
-    if destination == "COMPLETADA":
-        task.progress = 100
-    elif destination in ("PENDIENTE", "CANCELADA") or origin in ("COMPLETADA", "CANCELADA"):
-        task.progress = 0
+    task.progress = candidate.progress
     task.updated_at = timezone.now()
     task.save(update_fields=["state_code", "progress", "updated_at", "actual_started_at", "actual_finished_at"])
     record_state_change(task, before)
