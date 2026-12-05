@@ -115,9 +115,6 @@ class TaskCreateSerializer(StrictSerializer):
     labels = LabelSerializer(many=True, required=False, default=list, max_length=50)
     specialty_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, max_length=50)
     retained_label_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, max_length=50)
-    state_code = serializers.CharField(max_length=20, required=False)
-    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
-
     def validate(self, attrs):
         if "schedule" in attrs and {"start_date", "due_date"} & attrs.keys():
             raise serializers.ValidationError({"schedule": "Usa una sola representación de calendario por solicitud."})
@@ -250,6 +247,7 @@ class ProjectTaskStatusSerializer(StrictSerializer):
     name = serializers.CharField(max_length=70)
     category = serializers.ChoiceField(choices=("not_started", "active", "done", "closed"), required=False)
     tema_id = serializers.IntegerField(min_value=1, required=False)
+    tema = serializers.DictField(read_only=True)
 
 
 class StateReassignmentSerializer(StrictSerializer):

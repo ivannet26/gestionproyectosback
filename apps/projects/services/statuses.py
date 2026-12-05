@@ -170,12 +170,9 @@ def reassign_tasks(project, previous, states, mapping):
             continue
         tasks = Task.objects.filter(project=project, state_code=source)
         ids = list(tasks.values_list("pk", flat=True)) if connection.vendor != "mysql" or source == target else []
-        if source == target:
-            rule = rules.get(target, target)
-            updates = {"updated_at": timezone.now()}
-            if rule in ("PENDIENTE", "CANCELADA", "COMPLETADA"):
-                updates["progress"] = 100 if rule == "COMPLETADA" else 0
-            tasks.update(**updates)
+        if rules.get(source, source) == rules.get(target, target):
+            # A new name or equivalent code must preserve recorded events and progress.
+            tasks.update(state_code=target, updated_at=timezone.now())
         else:
             for task in tasks.order_by("pk"):
                 candidate = prepare_state_change(project, task, target, rules)

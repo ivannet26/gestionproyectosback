@@ -1,17 +1,23 @@
 from datetime import timedelta
 from itertools import combinations
 import unittest
+from uuid import uuid4
 
-from apps.projects.models import Task, ProjectMember
+from apps.projects.models import Task, ProjectMember, TaskCalendarIntent
 from . import test_performance as fixtures
 
 
 class QuickTaskTests(unittest.TestCase):
-    tables = fixtures.PerformanceRegressionTests.tables
+    tables = [*fixtures.PerformanceRegressionTests.tables, TaskCalendarIntent]
     setUpClass = classmethod(fixtures.PerformanceRegressionTests.setUpClass.__func__)
     tearDownClass = classmethod(fixtures.PerformanceRegressionTests.tearDownClass.__func__)
     setUp = fixtures.PerformanceRegressionTests.setUp
     tearDown = fixtures.PerformanceRegressionTests.tearDown
+
+    def edit_calendar(self, task, **changes):
+        task.refresh_from_db()
+        payload = {"calendar_intent_id": str(uuid4()), "expected_calendar_revision": task.calendar_revision, **changes}
+        return self.fixture.request("patch", f"{task.project_id}/tasks/{task.pk}/", payload, self.fixture.admin)
 
     def test_only_name_and_context_preserve_real_empty_values(self):
         project = self.fixture.project()
@@ -52,7 +58,7 @@ class QuickTaskTests(unittest.TestCase):
         self.assertEqual(unchanged.status_code, 200)
         self.assertEqual(unchanged.json()["priority"], task.priority)
         self.assertEqual(unchanged.json()["due_date"], str(task.due_date))
-        cleared = self.fixture.request("patch", path, {"due_date": None, "priority": None, "responsible_ids": [], "labels": []}, self.fixture.admin)
+        cleared = self.edit_calendar(task, due_date=None, priority=None, responsible_ids=[], labels=[])
         self.assertEqual(cleared.status_code, 200, cleared.content)
         self.assertIsNone(cleared.json()["due_date"])
         self.assertIsNone(cleared.json()["priority"])
@@ -69,13 +75,34 @@ class QuickTaskTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400, response.content)
                 self.assertFalse(Task.objects.exists())
 
-    def test_enabled_states_allow_creation_without_responsible_or_reason(self):
+    def test_reason_required_only_when_creating_blocked_or_cancelled_tasks(self):
         project = self.fixture.assigned_project()
-        for state in ("EN_CURSO", "BLOQUEADA"):
-            response = self.fixture.request("post", f"{project.pk}/tasks/", {"name": "Tarea", "state_code": state}, self.fixture.admin)
-            self.assertEqual(response.status_code, 201, response.content)
-            self.assertEqual(response.json()["state_code"], state)
-            self.assertIsNone(response.json()["responsible_id"])
+        path = f"{project.pk}/tasks/"
+        admin = self.fixture.admin
+        created = self.fixture.request("post", path, {"name": "En curso", "state_code": "EN_CURSO"}, admin)
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertIsNone(created.json()["responsible_id"])
+        existing = Task.objects.get(pk=created.json()["id"])
+        for state in ("BLOQUEADA", "CANCELADA"):
+            with self.subTest(state=state):
+                payload = {"name": state, "state_code": state, "parent_id": existing.pk}
+                for extra in ({}, {"reason": " \t "}):
+                    response = self.fixture.request("post", path, {**payload, **extra}, admin)
+                    self.assertEqual(response.status_code, 400, response.content)
+                    self.assertIn("reason", response.json())
+                response = self.fixture.request("post", path, {**payload, "reason": " Motivo original "}, admin)
+                self.assertEqual(response.status_code, 201, response.content)
+                child = Task.objects.get(pk=response.json()["id"])
+                change = self.fixture.request("post", f"{path}{child.pk}/state/", {"state_code": "PENDIENTE"}, admin)
+                self.assertEqual(change.status_code, 200, change.content)
+                child.refresh_from_db()
+                self.assertEqual(child.reason, "Motivo original")
+        for state in ("BLOQUEADA", "CANCELADA"):
+            response = self.fixture.request("post", f"{path}{existing.pk}/state/", {"state_code": state}, admin)
+            self.assertEqual(response.status_code, 200, response.content)
+        existing.refresh_from_db()
+        self.assertIsNone(existing.reason)
+        self.assertEqual(Task.objects.filter(project=project).count(), 3)
 
     def test_worker_ownership_and_revoked_permissions_are_unchanged(self):
         project = self.fixture.assigned_project(worker_contribute=True)
@@ -93,14 +120,12 @@ class QuickTaskTests(unittest.TestCase):
         project = self.fixture.project()
         parent = self.fixture.task(project, due_date=None, priority=None)
         child = self.fixture.task(project, parent_id=parent.pk, due_date=None, priority=None)
-        path = f"{project.pk}/tasks/{parent.pk}/"
-        child_path = f"{project.pk}/tasks/{child.pk}/"
         later = str(self.fixture.today + timedelta(days=10))
-        self.assertEqual(self.fixture.request("patch", child_path, {"start_date": later}, self.fixture.admin).status_code, 200)
-        invalid = self.fixture.request("patch", path, {"due_date": str(self.fixture.today + timedelta(days=5))}, self.fixture.admin)
+        self.assertEqual(self.edit_calendar(child, start_date=later).status_code, 200)
+        invalid = self.edit_calendar(parent, due_date=str(self.fixture.today + timedelta(days=5)))
         self.assertEqual(invalid.status_code, 400, invalid.content)
-        self.assertEqual(self.fixture.request("patch", path, {"due_date": later}, self.fixture.admin).status_code, 200)
-        self.assertEqual(self.fixture.request("patch", child_path, {"due_date": str(self.fixture.today + timedelta(days=11))}, self.fixture.admin).status_code, 400)
+        self.assertEqual(self.edit_calendar(parent, due_date=later).status_code, 200)
+        self.assertEqual(self.edit_calendar(child, due_date=str(self.fixture.today + timedelta(days=11))).status_code, 400)
 
     def test_effective_creation_and_state_permissions_are_independent(self):
         project = self.fixture.assigned_project(worker_edit=True, worker_state=True, worker_contribute=False)

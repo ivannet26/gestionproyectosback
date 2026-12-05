@@ -698,7 +698,10 @@ class ProjectFlowTests(unittest.TestCase):
         project = self.project()
         for code in ("EN_CURSO", "BLOQUEADA"):
             with self.subTest(state=code):
-                response = self.request("post", f"{project.pk}/tasks/", self.task_payload(state_code=code), self.admin)
+                payload = self.task_payload(state_code=code)
+                if code == "BLOQUEADA":
+                    payload["reason"] = "Pendiente de aprobación"
+                response = self.request("post", f"{project.pk}/tasks/", payload, self.admin)
                 self.assertEqual(response.status_code, 201, response.content)
                 self.assertEqual(response.json()["state_code"], code)
                 self.assertIsNone(response.json()["responsible_id"])
@@ -788,7 +791,7 @@ class ProjectFlowTests(unittest.TestCase):
             self.request(
                 "patch", f"{project.pk}/tasks/{task.pk}/", {"state_code": "EN_CURSO"}, self.worker
             ).status_code,
-            400,
+            403,
         )
 
     def test_worker_state_flag_is_independent_from_edit_flag(self):
@@ -921,7 +924,7 @@ class ProjectFlowTests(unittest.TestCase):
         later = self.task(project, due_date=str(self.today + timedelta(days=20)))
         self.task(project, parent_id=later.pk)
         response = self.request(
-            "post", f"{project.pk}/tasks/{first.pk}/dependencies/", {"predecessor_id": later.pk}, self.admin
+            "post", f"{project.pk}/tasks/{first.pk}/dependencies/", {"predecessor_id": later.pk, "dependency_type": "SS"}, self.admin
         )
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(TaskDependency.objects.get(project=project).predecessor_id, later.pk)
@@ -933,7 +936,7 @@ class ProjectFlowTests(unittest.TestCase):
         )
         self.assertFalse(TaskDependency.objects.exists())
 
-    def test_dependencies_reject_self_cross_project_subtasks_duplicate_and_cycles(self):
+    def test_dependencies_allow_subtasks_and_reject_self_cross_project_duplicate_and_cycles(self):
         project = self.project()
         first = self.task(project)
         second = self.task(project)
@@ -943,35 +946,35 @@ class ProjectFlowTests(unittest.TestCase):
         for source, target, expected in (
             (first, first, 400),
             (foreign, first, 404),
-            (child, first, 400),
+            (child, first, 201),
             (first, child, 400),
         ):
             self.assertEqual(
                 self.request(
-                    "post", f"{project.pk}/tasks/{target.pk}/dependencies/", {"predecessor_id": source.pk}, self.admin
+                    "post", f"{project.pk}/tasks/{target.pk}/dependencies/", {"predecessor_id": source.pk, "dependency_type": "SS"}, self.admin
                 ).status_code,
                 expected,
             )
         for source, target in ((first, second), (second, third)):
             self.assertEqual(
                 self.request(
-                    "post", f"{project.pk}/tasks/{target.pk}/dependencies/", {"predecessor_id": source.pk}, self.admin
+                    "post", f"{project.pk}/tasks/{target.pk}/dependencies/", {"predecessor_id": source.pk, "dependency_type": "SS"}, self.admin
                 ).status_code,
                 201,
             )
         self.assertEqual(
             self.request(
-                "post", f"{project.pk}/tasks/{first.pk}/dependencies/", {"predecessor_id": third.pk}, self.admin
+                "post", f"{project.pk}/tasks/{first.pk}/dependencies/", {"predecessor_id": third.pk, "dependency_type": "SS"}, self.admin
             ).status_code,
             400,
         )
         self.assertEqual(
             self.request(
-                "post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk}, self.admin
+                "post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "SS"}, self.admin
             ).status_code,
             400,
         )
-        self.assertEqual(TaskDependency.objects.count(), 2)
+        self.assertEqual(TaskDependency.objects.count(), 3)
 
     def test_workers_never_manage_dependencies_even_with_both_flags(self):
         project = self.assigned_project(worker_edit=True, worker_state=True)

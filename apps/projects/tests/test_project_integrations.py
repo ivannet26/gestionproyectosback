@@ -40,7 +40,7 @@ class ProjectIntegrationTests(unittest.TestCase):
             "expected_revision": revision or self.snapshot(project, task)["move_revision"],
         }, user or self.admin)
 
-    def test_team_snapshot_deduplicates_and_never_grants_future_membership(self):
+    def test_team_snapshot_deduplicates_and_current_members_can_read_the_project(self):
         second = self.account("second", "TRABAJADOR", self.area)
         one, two = self.team("Equipo A", [self.worker]), self.team("Equipo B", [self.worker, second])
         response = self.request("post", data=self.project_payload(mode="assigned", participant_source="teams", team_ids=[one.pk, two.pk]), user=self.admin)
@@ -50,9 +50,15 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.assertEqual(set(ProjectMember.objects.filter(project=project).values_list("worker_id", flat=True)), {self.worker.worker_id, second.worker_id})
         self.assertEqual(set(ProjectMember.objects.filter(project=project).values_list("project_role", flat=True)), {"COLABORADOR"})
         late = self.account("late", "TRABAJADOR", self.area)
-        TeamMember.objects.create(team=one, worker=late.worker, joined_date=self.today)
+        membership = TeamMember.objects.create(team=one, worker=late.worker, joined_date=self.today)
+        self.assertEqual(self.request("get", f"{project.pk}/", user=late).status_code, 200)
+        self.assertFalse(ProjectMember.objects.filter(project=project, worker=late.worker).exists())
+        membership.left_date = self.today
+        membership.save(update_fields=["left_date"])
         self.assertEqual(self.request("get", f"{project.pk}/", user=late).status_code, 404)
         ProjectMember.objects.filter(project=project, worker=self.worker.worker).update(active=False)
+        self.assertEqual(self.request("get", f"{project.pk}/", user=self.worker).status_code, 200)
+        TeamMember.objects.filter(worker=self.worker.worker).update(left_date=self.today)
         self.assertEqual(self.request("get", f"{project.pk}/", user=self.worker).status_code, 404)
 
     def test_team_area_members_and_active_accounts_are_revalidated_without_partial_project(self):
@@ -248,7 +254,7 @@ class ProjectIntegrationTests(unittest.TestCase):
         project = self.assigned_project()
         predecessor = self.task(project, responsible_id=self.worker.worker_id)
         task = self.task(project, responsible_id=self.worker.worker_id)
-        self.assertEqual(self.request("post", f"{project.pk}/tasks/{task.pk}/dependencies/", {"predecessor_id": predecessor.pk}, self.admin).status_code, 201)
+        self.assertEqual(self.request("post", f"{project.pk}/tasks/{task.pk}/dependencies/", {"predecessor_id": predecessor.pk, "dependency_type": "FF"}, self.admin).status_code, 201)
         self.assertIn("EN_CURSO", self.snapshot(project, task)["move_targets"])
         count = TaskActivity.objects.filter(task=task, field="state_code").count()
         self.assertEqual(self.move(project, task, "EN_CURSO").status_code, 200)

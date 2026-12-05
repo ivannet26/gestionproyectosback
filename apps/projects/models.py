@@ -126,7 +126,7 @@ class Task(models.Model):
     start_date = models.DateField(null=True, db_column="fecha_inicio")
     due_date = models.DateField(null=True, db_column="fecha_fin")
     calendar_revision = models.PositiveBigIntegerField(default=1, db_column="calendario_revision")
-    calendar_precision = models.CharField(max_length=4, default="day", db_column="precision_calendario")
+    calendar_precision = models.CharField(max_length=4, default="day", null=True, db_column="precision_calendario")
     start_time = models.TimeField(null=True, db_column="hora_inicio_planificada")
     due_time = models.TimeField(null=True, db_column="hora_fin_planificada")
     actual_started_at = models.DateTimeField(null=True, db_column="inicio_real_en")

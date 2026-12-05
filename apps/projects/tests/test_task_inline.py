@@ -1,12 +1,13 @@
 import unittest
 from datetime import timedelta
+from uuid import uuid4
 
-from apps.projects.models import ProjectMember, TaskLabel
+from apps.projects.models import ProjectMember, TaskCalendarIntent, TaskLabel
 from .test_performance import PerformanceRegressionTests
 
 
 class TaskInlineTests(unittest.TestCase):
-    tables = PerformanceRegressionTests.tables
+    tables = [*PerformanceRegressionTests.tables, TaskCalendarIntent]
     setUpClass = classmethod(PerformanceRegressionTests.setUpClass.__func__)
     tearDownClass = classmethod(PerformanceRegressionTests.tearDownClass.__func__)
     setUp = PerformanceRegressionTests.setUp
@@ -17,12 +18,15 @@ class TaskInlineTests(unittest.TestCase):
         task = self.fixture.task(project, responsible_id=self.fixture.worker.worker_id)
         return project, task, f"{project.pk}/tasks/{task.pk}/"
 
+    def date_payload(self, task, **changes):
+        return {**changes, "expected_calendar_revision": task.calendar_revision, "calendar_intent_id": str(uuid4())}
+
     def test_partial_start_date_preserves_unedited_data_and_is_returned(self):
         project, task, path = self.make_task()
         TaskLabel.objects.create(task=task, name="Estructuras", kind="technical")
         created = task.created_at
         date = str(self.fixture.today + timedelta(days=2))
-        response = self.fixture.request("patch", path, {"start_date": date}, self.fixture.admin)
+        response = self.fixture.request("patch", path, self.date_payload(task, start_date=date), self.fixture.admin)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["start_date"], date)
         self.assertEqual(response.json()["name"], task.name)
@@ -44,6 +48,8 @@ class TaskInlineTests(unittest.TestCase):
             {"due_date": ""}, {"priority": ""}, {"priority": 0},
         ):
             with self.subTest(data=data):
+                if "start_date" in data or "due_date" in data:
+                    data = self.date_payload(task, **data)
                 self.assertEqual(self.fixture.request("patch", path, data, self.fixture.admin).status_code, 400)
                 task.refresh_from_db()
                 self.assertEqual(task.start_date, original)
@@ -54,20 +60,16 @@ class TaskInlineTests(unittest.TestCase):
         response = self.fixture.request(
             "patch",
             path,
-            {
-                "start_date": str(self.fixture.today + timedelta(days=1)),
-            },
+            self.date_payload(task, start_date=str(self.fixture.today + timedelta(days=1))),
             self.fixture.admin,
         )
         self.assertEqual(response.status_code, 400)
-        self.assertIn("start_date", response.json())
+        self.assertIn("subtareas", str(response.json()))
         self.assertEqual(
             self.fixture.request(
                 "patch",
                 f"{project.pk}/tasks/{child.pk}/",
-                {
-                    "due_date": str(task.due_date + timedelta(days=1)),
-                },
+                self.date_payload(child, due_date=str(task.due_date + timedelta(days=1))),
                 self.fixture.admin,
             ).status_code,
             400,
@@ -75,7 +77,7 @@ class TaskInlineTests(unittest.TestCase):
 
     def test_worker_permissions_and_revocation_are_checked_for_each_patch(self):
         project, task, path = self.make_task()
-        for data in ({"start_date": str(self.fixture.today + timedelta(days=1))}, {"priority": 2}):
+        for data in (self.date_payload(task, start_date=str(self.fixture.today + timedelta(days=1))), {"priority": 2}):
             self.assertEqual(self.fixture.request("patch", path, data, self.fixture.worker).status_code, 200)
         self.assertEqual(
             self.fixture.request("patch", path, {"responsible_id": None}, self.fixture.worker).status_code, 403

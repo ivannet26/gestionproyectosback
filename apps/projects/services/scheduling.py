@@ -21,7 +21,7 @@ def planned_window(task):
     start = datetime.combine(task.start_date, task.start_time or time(), CALENDAR_ZONE)
     if task.due_date is None:
         return start, None
-    if task.calendar_precision == "day":
+    if task.calendar_precision != "hour":
         return start, datetime.combine(task.due_date + timedelta(days=1), time(), CALENDAR_ZONE)
     end = datetime.combine(task.due_date, task.due_time, CALENDAR_ZONE)
     return start, end + timedelta(days=1) if task.due_time == time() else end
@@ -31,8 +31,8 @@ def schedule_value(task):
     if task.start_date is None:
         return None
     start, end = planned_window(task)
-    if task.calendar_precision == "day":
-        return {"precision": "day", "start": task.start_date.isoformat(),
+    if task.calendar_precision != "hour":
+        return {"precision": task.calendar_precision, "start": task.start_date.isoformat(),
                 "end": task.due_date.isoformat() if task.due_date else None, "timezone": "America/Lima"}
     return {"precision": "hour", "start": start.isoformat(),
             "end": end.isoformat() if end else None, "timezone": "America/Lima"}
@@ -86,7 +86,7 @@ def calendar_candidate(task, data):
 def validate_window(task):
     if task.start_date is None and (task.due_date or task.calendar_precision == "hour"):
         raise ValidationError({"start_date": "Define el inicio del intervalo."})
-    if task.calendar_precision == "day" and (task.start_time is not None or task.due_time is not None):
+    if task.calendar_precision != "hour" and (task.start_time is not None or task.due_time is not None):
         raise ValidationError({"schedule": "Una tarea de día completo no admite horas."})
     if task.calendar_precision == "hour" and (task.start_time is None or (task.due_date is None) != (task.due_time is None)):
         raise ValidationError({"schedule": "El calendario horario requiere inicio y un límite coherente o null."})

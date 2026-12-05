@@ -15,9 +15,6 @@ class MyWorkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         fixtures.ProjectFlowTests.setUpClass()
-        with connection.schema_editor() as editor:
-            editor.create_model(Tema)
-        fixtures.ProjectFlowTests.tables.append(Tema)
 
     @classmethod
     def tearDownClass(cls):

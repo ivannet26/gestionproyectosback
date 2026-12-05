@@ -7,17 +7,12 @@ from django.db import IntegrityError
 from django.test.utils import CaptureQueriesContext
 from django.db import connection
 
-from apps.projects.models import ProjectMember, ProjectTaskStatus, Task, TaskActivity, TaskRelation, Tema
+from apps.projects.models import ProjectMember, ProjectTaskStatus, Task, TaskActivity, TaskRelation
 from . import test_projects as fixtures
 
 
 class TaskDetailTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        fixtures.ProjectFlowTests.setUpClass.__func__(cls)
-        with connection.schema_editor() as editor:
-            editor.create_model(Tema)
-        cls.tables.append(Tema)
+    setUpClass = classmethod(fixtures.ProjectFlowTests.setUpClass.__func__)
 
     tearDownClass = classmethod(fixtures.ProjectFlowTests.tearDownClass.__func__)
     setUp = fixtures.ProjectFlowTests.setUp

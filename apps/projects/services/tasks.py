@@ -89,6 +89,9 @@ def create_task(user, project_id, data):
                     {"state_code": "Crea la tarea pendiente y usa las transiciones autorizadas para cambiar su estado"}
                 )
         require_configured_state(project, data["state_code"])
+        reason = (data.get("reason") or "").strip()
+        if data["state_code"] in ("BLOQUEADA", "CANCELADA") and not reason:
+            raise ValidationError({"reason": "Indica un motivo para crear la tarea en este estado."})
         parent = None
         if data["parent_id"]:
             parent = Task.objects.filter(project=project, pk=data["parent_id"], archived=False).first()
@@ -124,7 +127,7 @@ def create_task(user, project_id, data):
             start_time=schedule.start_time if schedule else None,
             due_time=schedule.due_time if schedule else None,
             responsible_id=primary_assignee(assignee_ids),
-            reason=data["reason"] or None,
+            reason=reason or None,
             progress=100 if rule == "COMPLETADA" else 0,
         )
         validate_family(project, task)
@@ -293,13 +296,12 @@ def manage_dependency(user, project_id, task_id, predecessor_id, remove=False, d
             from .calendar import CalendarConflict
             if dependency_type not in ("FS", "SS", "FF", "SF") and not (undo_token and dependency_type is None):
                 raise ValidationError({"dependency_type": "Selecciona un tipo explícito: FS, SS, FF o SF."})
-            existing = queryset.first()
             if replace:
-                if existing is None:
+                if previous_edge is None:
                     raise NotFound("Dependencia no disponible")
-                if existing.dependency_type != expected_type:
+                if previous_type != expected_type:
                     raise CalendarConflict("dependency_revision_conflict", "El tipo de dependencia cambió; consulta la relación antes de convertirla.")
-            elif existing is not None:
+            elif previous_edge is not None:
                 raise ValidationError({"detail": "La dependencia ya existe; conviértela explícitamente para cambiar su tipo."})
             edges = TaskDependency.objects.filter(project=project).values_list("predecessor_id", "successor_id")
             if dependency_would_cycle(edges, predecessor.pk, successor.pk):
