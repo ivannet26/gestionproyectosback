@@ -23,11 +23,13 @@ def visible_project_ids(user):
     return list(visible_projects(user, assigned_only=True).values_list("pk", flat=True))
 
 
-def assigned_tasks(user):
+def assigned_tasks(user, *, primary_priorities=False):
+    tasks = Task.objects.filter(project_id__in=visible_project_ids(user), archived=False)
+    if primary_priorities:
+        return tasks.filter(responsible_id=user.worker_id, priority__in=PRIORITY_NAMES)
     additional = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.worker_id)
     return (
-        Task.objects.filter(project_id__in=visible_project_ids(user), archived=False)
-        .annotate(is_additional_assignee=Exists(additional))
+        tasks.annotate(is_additional_assignee=Exists(additional))
         .filter(Q(responsible_id=user.worker_id) | Q(is_additional_assignee=True))
     )
 
@@ -116,6 +118,7 @@ def task_item(task, index, today):
             if task.responsible_id is not None and task.responsible is not None
             else None
         ),
+        "created_at": task.created_at,
         "updated_at": task.updated_at,
     }
 
@@ -177,7 +180,7 @@ def my_work_summary(user):
 
 def my_work_page(user, query):
     today = timezone.localdate()
-    tasks = assigned_tasks(user)
+    tasks = assigned_tasks(user, primary_priorities=query.get("primary_priorities", False))
     project_ids = list(tasks.values_list("project_id", flat=True).distinct())
     index = state_index(project_ids)
     categories = query.get("state_category")

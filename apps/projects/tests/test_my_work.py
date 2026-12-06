@@ -6,7 +6,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.authentication.tokens import issue_access
-from apps.projects.models import Task, Tema
+from apps.projects.models import Task, TaskAssignee, Tema
 
 from . import test_projects as fixtures
 
@@ -128,6 +128,26 @@ class MyWorkTests(unittest.TestCase):
         self.assertEqual(len(second["results"]), 1)
         self.assertIsNone(second["next_cursor"])
         self.assertFalse({item["id"] for item in first["results"]} & {item["id"] for item in second["results"]})
+
+    def test_primary_priorities_include_only_visible_primary_assignments_across_projects(self):
+        first = self.task(responsible_id=self.worker.worker_id, priority=1)
+        second_project = self.fixture.assigned_project(name="Segundo proyecto")
+        second = self.fixture.task(second_project, responsible_id=self.worker.worker_id, priority=4)
+        additional = self.task(priority=2)
+        TaskAssignee.objects.create(task=additional, worker_id=self.worker.worker_id)
+        unranked = self.task(responsible_id=self.worker.worker_id, priority=None)
+        self.hidden_task()
+
+        url = "tasks/?primary_priorities=true&page_size=1"
+        first_page = self.get(url, self.worker).json()
+        self.assertEqual(first_page["total"], 2)
+        self.assertEqual(first_page["results"][0]["id"], second.pk)
+        self.assertIn("created_at", first_page["results"][0])
+        next_page = self.get(f"{url}&cursor={first_page['next_cursor']}", self.worker).json()
+        self.assertEqual([row["id"] for row in next_page["results"]], [first.pk])
+        self.assertIsNone(next_page["next_cursor"])
+        assigned = self.get("tasks/", self.worker).json()
+        self.assertEqual({row["id"] for row in assigned["results"]}, {first.pk, second.pk, additional.pk, unranked.pk})
 
     def test_upcoming_separates_overdue_from_scheduled_tasks(self):
         overdue = self.task(responsible_id=self.worker.worker_id, priority=1)

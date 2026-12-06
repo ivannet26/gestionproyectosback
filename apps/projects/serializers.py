@@ -421,6 +421,7 @@ class MyWorkItemSerializer(StrictSerializer):
     progress = serializers.FloatField()
     responsible_id = serializers.IntegerField(allow_null=True)
     responsible_name = serializers.CharField(max_length=225, allow_null=True, allow_blank=True)
+    created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
 
 
@@ -450,6 +451,7 @@ class MyWorkSummaryResponseSerializer(StrictSerializer):
 
 
 class MyWorkTasksQuerySerializer(ListQuerySerializer):
+    primary_priorities = serializers.BooleanField(required=False)
     project_id = serializers.IntegerField(min_value=1, required=False)
     priority = serializers.IntegerField(min_value=1, max_value=4, required=False)
     state_category = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")
