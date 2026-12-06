@@ -209,7 +209,21 @@ def reconcile(apps, schema_editor):
         cursor.execute("SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE()")
         existing = {row[0] for row in cursor.fetchall()}
         names = {source.split(".")[0] for source in SOURCES}
-        require(not names.intersection(existing), "Hay rutinas previas que requieren revisión.")
+        structure = "sp_validar_estructura_actividad"
+        require(not (names & existing) - {structure}, "Hay rutinas previas que requieren revisión.")
+        if structure in existing:
+            cursor.execute("""SELECT SECURITY_TYPE, EXISTS (
+                SELECT 1 FROM mysql.user u WHERE CONCAT(u.User,'@',u.Host)=r.DEFINER
+            ) FROM information_schema.ROUTINES r WHERE ROUTINE_SCHEMA=DATABASE()
+            AND ROUTINE_TYPE='PROCEDURE' AND ROUTINE_NAME=%s""", [structure])
+            require(cursor.fetchone() == ("INVOKER", 1), "Revisa el propietario y la seguridad de la rutina de estructura.")
+            cursor.execute("SHOW CREATE PROCEDURE sp_validar_estructura_actividad")
+            definition = dict(zip((col[0] for col in cursor.description), cursor.fetchone()))
+            expected = (SQL / f"{structure}.0020.sql").read_text(encoding="utf8")
+            require(definition["Create Procedure"] and
+                    STATE_POLICY.normalized_definition(definition, structure) ==
+                    STATE_POLICY.normalized_definition({"Create Procedure": expected}, structure),
+                    "La firma o la definición de la rutina de estructura requiere revisión.")
         cursor.execute("SELECT TRIGGER_NAME, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE='actividad'")
         triggers = dict(cursor.fetchall())
         require(set(triggers) == {"actividad_tiempos_minuto_bi", "actividad_tiempos_minuto_bu"}, "Revisa los triggers existentes de actividad.")
@@ -236,6 +250,8 @@ def reconcile(apps, schema_editor):
             """, [(*row[:-1], revision, row[-1]) for row in values])
         cursor.execute("ALTER TABLE actividad ADD CONSTRAINT fk_actividad_28 FOREIGN KEY (proyecto_id,fase_id,padre_id) REFERENCES actividad(proyecto_id,fase_id,id)")
         for source in SOURCES:
+            if source == f"{structure}.0020" and structure in existing:
+                continue
             statement = (SQL / f"{source}.sql").read_text(encoding="utf8")
             if source == "bu_actividad_estructura.0011":
                 statement = statement.replace("FOR EACH ROW", "FOR EACH ROW PRECEDES actividad_tiempos_minuto_bu", 1)

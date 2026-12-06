@@ -154,5 +154,5 @@ class Command(BaseCommand):
             "respaldo-definiciones.sql": header + "\n".join(restore) + "DELIMITER ;",
         }
         for filename, content in scripts.items():
-            (directory / filename).write_text(content+"\n", encoding="utf8")
+            (directory / filename).write_text(content+"\n", encoding="utf8", newline="\n")
         self.stdout.write(f"{len(inventory)} objetos inventariados. Revisa el SQL en {directory}.")
