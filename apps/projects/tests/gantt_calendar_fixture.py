@@ -83,7 +83,7 @@ def verify_calendar_gestures():
     changed = []
     for row in after["tasks"]:
         previous = original[row["id"]]
-        for field in row.keys() - {"start_date", "due_date", "updated_at"}:
+        for field in row.keys() - {"start_date", "due_date", "calendar_revision", "updated_at"}:
             if row[field] != previous[field]:
                 raise RuntimeError(f"Unexpected change outside calendar: {row['id']} {field}")
         if row != previous:
@@ -92,7 +92,7 @@ def verify_calendar_gestures():
                 raise RuntimeError("Unrecorded task mutation")
         if row["id"] in expected:
             values = expected[row["id"]]
-            for field in ("start_date", "due_date"):
+            for field in ("start_date", "due_date", "calendar_revision"):
                 if str(row[field]) != str(values[field]):
                     raise RuntimeError(f"Final calendar differs: {row['id']} {field}")
     if before["order"] != after["order"] or before["dependencies"] != after["dependencies"]:
@@ -117,12 +117,16 @@ def verify_calendar_gestures():
     accepted = {(entry["task_id"], entry["intent_id"]) for entry in ledger["accepted_intents"]}
     if set(successes) != accepted or any(entry["status"] != "succeeded" for entry in successes.values()):
         raise RuntimeError("Persisted intentions differ from accepted operations")
+    for task_id in expected:
+        writes = sum(entry["task_id"] == task_id for entry in successes.values())
+        if int(expected[task_id]["calendar_revision"]) != int(original[task_id]["calendar_revision"]) + writes:
+            raise RuntimeError("A replay changed the calendar revision")
     (target / "calendar-final.json").write_text(json.dumps(after, indent=2), encoding="utf-8")
     (target / "calendar-verification.json").write_text(json.dumps({
         "changed_tasks": changed, "confirmed_intentions": len(successes),
         "new_history_events": len(new_history), "unrelated_attributes_preserved": True,
         "order_preserved": True, "dependencies_preserved": True,
-        "previous_history_preserved": True, "replays_preserved_calendar": True,
+        "previous_history_preserved": True, "replays_did_not_increment": True,
     }, indent=2), encoding="utf-8")
     print(
         "Calendar writes match the browser ledger; hierarchy, states, "

@@ -75,13 +75,13 @@ class ProjectNavigationTests(unittest.TestCase):
         self.assertEqual(len(all_projects), 235)
         self.assertNotIn(self.main[-1].pk, ids)
 
-    def test_worker_areas_are_authorized_and_do_not_expose_admin_catalog(self):
+    def test_worker_project_areas_are_scoped_and_the_organization_catalog_is_readable(self):
         for associated in (True, False):
             rows = self.all_rows("projects/areas/", {"associated": associated}, "worker")
             expected = {self.fixture.area.pk, self.old_area.pk} if associated else {self.fixture.area.pk}
             self.assertEqual({row["id"] for row in rows}, expected)
         self.assertEqual(self.get(query={"area_id": self.other_ids[0]}, role="worker").json()["results"], [])
-        self.assertEqual(self.get("organization/areas/", role="worker").status_code, 403)
+        self.assertEqual(self.get("organization/areas/", role="worker").status_code, 200)
         self.assertEqual(self.get(role=None).status_code, 401)
         reply = self.client.post("/api/projects/areas/", {}, HTTP_AUTHORIZATION="Bearer " + self.tokens["admin"])
         self.assertEqual(reply.status_code, 405)

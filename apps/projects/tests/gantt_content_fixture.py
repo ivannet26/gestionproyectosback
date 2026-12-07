@@ -77,12 +77,12 @@ def verify_content():
     for key, old in old_tasks.items():
         new = current[key]
         for field, value in old.items():
-            if key in calendars and field in ("start_date", "due_date", "updated_at"):
+            if key in calendars and field in ("start_date", "due_date", "calendar_revision", "updated_at"):
                 continue
             if new[field] != value:
                 raise RuntimeError(f"Unexpected field change {key}:{field}")
     for key, saved in {**created, **calendars}.items():
-        for field in ("name", "parent_id", "state_code", "start_date", "due_date"):
+        for field in ("name", "parent_id", "state_code", "start_date", "due_date", "calendar_revision"):
             if str(current[key][field]) != str(saved[field]):
                 raise RuntimeError(f"Confirmed snapshot mismatch {key}:{field}")
     for saved in created.values():

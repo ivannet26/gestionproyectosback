@@ -1,3 +1,4 @@
+from django.db import connection
 from django.db.models import Min, Q
 from rest_framework.exceptions import ValidationError
 
@@ -19,7 +20,12 @@ def activity_values(task):
             label["name"] = current
     return {
         "name": task.name, "state_code": state, "priority": task.priority,
-        "start_date": task.start_date.isoformat(), "due_date": task.due_date.isoformat() if task.due_date else None,
+        "start_date": task.start_date.isoformat() if task.start_date else None, "due_date": task.due_date.isoformat() if task.due_date else None,
+        "calendar_precision": task.calendar_precision,
+        "start_time": task.start_time.isoformat() if task.start_time else None,
+        "due_time": task.due_time.isoformat() if task.due_time else None,
+        "actual_started_at": task.actual_started_at.isoformat() if task.actual_started_at else None,
+        "actual_finished_at": task.actual_finished_at.isoformat() if task.actual_finished_at else None,
         "estimated_minutes": task.estimated_minutes,
         "responsibles": list(Worker.objects.filter(pk__in=task_assignee_ids(task)).order_by("pk").values("id", "first_names", "last_names")),
         "labels": labels,
@@ -28,12 +34,14 @@ def activity_values(task):
 
 def record_changes(task, before, after):
     for field, value in after.items():
-        if before[field] != value:
+        if before[field] != value and (connection.vendor != "mysql" or field in ("responsibles", "labels")):
             record_activity(task, "changed", field=field, old=before[field], new=value)
 
 
 def record_state_change(task, before):
-    record_changes(task, before, activity_values(task))
+    if connection.vendor != "mysql":
+        after = activity_values(task)
+        record_changes(task, before, after)
 
 
 def activity_page(user, project_id, task_id, after=0):

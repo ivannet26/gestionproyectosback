@@ -2,7 +2,6 @@ from collections import defaultdict
 from django.db.models import Q
 
 from ..models import ProjectMember, TaskActivity, TaskAssignee, TaskDependency, TaskLabel
-from .calendar import calendar_revision
 from .statuses import configured_states
 from .scheduling import dependency_contract, schedule_value
 
@@ -140,9 +139,9 @@ def task_snapshot_from_context(
         "quick_revision": task.quick_revision,
         "start_date": task.start_date,
         "due_date": task.due_date,
-        "calendar_revision": str(calendar_revision(task)),
+        "calendar_revision": str(task.calendar_revision),
         "schedule": schedule_value(task),
-        "execution": {"started_at": None, "finished_at": None, "historical_unknown": False},
+        "execution": {"started_at": task.actual_started_at, "finished_at": task.actual_finished_at, "historical_unknown": task.actual_started_at is None and metadata.get("category") != "not_started" and task.state_code not in ("PENDIENTE", "BLOQUEADA", "CANCELADA")},
         "estimated_minutes": task.estimated_minutes,
         "responsible_id": task.responsible_id,
         "responsible_name": f"{task.responsible.first_names} {task.responsible.last_names}"

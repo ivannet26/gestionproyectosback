@@ -35,15 +35,13 @@ class TaskStateFlowTests(unittest.TestCase):
 
     def configure(self, project, states=None, user=None, template="custom", revision=None):
         configuration = self.configuration(project)
-        states = configuration["states"] if states is None else states
-        states = [{key: value for key, value in state.items() if key != "tema"} for state in states]
         return self.request(
             "patch",
             f"{project.pk}/task-states/",
             {
                 "template": template,
                 "revision": revision or configuration["revision"],
-                "states": states,
+                "states": states if states is not None else configuration["states"],
             },
             user or self.admin,
         )
@@ -168,14 +166,17 @@ class TaskStateFlowTests(unittest.TestCase):
                 self.assertEqual(self.configure(project, invalid).status_code, 400)
                 self.assertFalse(ProjectTaskStatus.objects.exists())
 
-    def test_observed_subtask_is_mapped_and_review_bridge_stays_required(self):
+    def test_archived_subtask_is_mapped_and_review_bridge_stays_required(self):
         project = self.project()
         parent = self.task(project)
         child = self.task(project, parent_id=parent.pk, state_code="OBSERVADA")
+        child.archived = True
+        child.save(update_fields=["archived"])
         states = [state for state in self.configuration(project)["states"] if state["code"] != "OBSERVADA"]
         self.assertEqual(self.configure(project, states).status_code, 200)
         child.refresh_from_db()
         self.assertEqual(child.state_code, "EN_REVISION")
+        self.assertTrue(child.archived)
         states = [state for state in self.configuration(project)["states"] if state["code"] != "EN_REVISION"]
         self.assertEqual(self.configure(project, states).status_code, 400)
 

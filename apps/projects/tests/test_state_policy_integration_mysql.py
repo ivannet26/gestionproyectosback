@@ -83,7 +83,7 @@ class StatePolicyIntegrationMySQLTests(unittest.TestCase):
     def values(self, task):
         task.refresh_from_db()
         return {name: getattr(task, name) for name in (
-            "parent_id", "responsible_id", "name", "description", "priority", "start_date", "due_date", "estimated_minutes",
+            "parent_id", "responsible_id", "name", "description", "priority", "start_date", "due_date", "estimated_minutes", "reason", "archived",
         )}
 
     def test_manual_move_and_nested_sql_share_targets_and_preserve_attributes(self):
@@ -91,7 +91,7 @@ class StatePolicyIntegrationMySQLTests(unittest.TestCase):
         parent = self.task(project)
         child = self.task(project, parent_id=parent.pk)
         for task in (parent, child):
-            Task.objects.filter(pk=task.pk).update(estimated_minutes=95)
+            Task.objects.filter(pk=task.pk).update(reason="Motivo histórico conservado", estimated_minutes=95)
             original = self.values(task)
             for operation in (self.manual, self.move, self.sql, lambda *args: self.sql(*args, mode=True)):
                 for target in ("EN_CURSO", "BLOQUEADA", "COMPLETADA", "CANCELADA", "PENDIENTE"):
@@ -202,7 +202,7 @@ class StatePolicyIntegrationMySQLTests(unittest.TestCase):
             for name, definition in self.definitions().items():
                 policy.reviewed(definition, name, installed=True)
 
-    def test_closed_and_unauthenticated_sql_are_rejected(self):
+    def test_closed_archived_and_unauthenticated_sql_are_rejected(self):
         project = self.assigned_project()
         task = self.task(project)
         with transaction.atomic(), connection.cursor() as cursor, self.assertRaises(DatabaseError):
@@ -213,6 +213,14 @@ class StatePolicyIntegrationMySQLTests(unittest.TestCase):
         count = TaskActivity.objects.count()
         for operation in (self.manual, self.move):
             self.assertEqual(operation(project, task, "EN_CURSO").status_code, 400)
+        with self.assertRaises(DatabaseError):
+            self.sql(project, task, "EN_CURSO")
+        project.state_code = "PLANIFICADO"
+        project.save(update_fields=["state_code"])
+        revision = self.snapshot(project, task)["move_revision"]
+        Task.objects.filter(pk=task.pk).update(archived=True)
+        self.assertEqual(self.manual(project, task, "EN_CURSO").status_code, 404)
+        self.assertEqual(self.move(project, task, "EN_CURSO", revision=revision).status_code, 404)
         with self.assertRaises(DatabaseError):
             self.sql(project, task, "EN_CURSO")
         self.assertEqual(TaskActivity.objects.count(), count)

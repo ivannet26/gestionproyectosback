@@ -30,13 +30,13 @@ class HierarchyOrderTests(unittest.TestCase):
         first, second = self.task(project), self.task(project)
         child = self.task(project, parent_id=first.pk, state_code="EN_CURSO")
         leaf = self.task(project, parent_id=child.pk)
-        before = list(Task.objects.values("id", "state_code", "start_date", "due_date"))
+        before = list(Task.objects.values("id", "state_code", "start_date", "due_date", "calendar_revision"))
         response = self.move(project, child, second.pk)
         self.assertEqual(response.status_code, 200, response.content)
         child.refresh_from_db()
         self.assertEqual(child.parent_id, second.pk)
         self.assertEqual(Task.objects.get(pk=leaf.pk).parent_id, child.pk)
-        self.assertEqual(before, list(Task.objects.values("id", "state_code", "start_date", "due_date")))
+        self.assertEqual(before, list(Task.objects.values("id", "state_code", "start_date", "due_date", "calendar_revision")))
         self.assertTrue(TaskActivity.objects.filter(task=child, field="parent_id").exists())
 
     def test_state_contract_and_hierarchy_reject_incompatible_intents(self):

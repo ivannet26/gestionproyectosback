@@ -27,8 +27,8 @@ class PerformanceRegressionTests(unittest.TestCase):
     tables = [
         Area, Specialty, Worker, WorkerArea, Team, TeamMember, User, Role, UserRole, AuthToken, Invitation, RecoveryRequest, AuthThrottle,
         ProjectType, ProjectState, TaskState, TaskTransition, Project, ProjectFavorite, ProjectMember, ProjectRequirement,
-        Tema, ProjectTaskStatus, TaskStateDefinition, TaskStatusTemplate, Task, TaskAssignee, TaskDependency, TaskLabel, TaskRelation, TaskActivity,
-        ProjectTeam, TaskOrder,
+        ProjectTaskStatus, TaskStateDefinition, TaskStatusTemplate, Task, TaskAssignee, TaskDependency, TaskLabel, TaskRelation, TaskActivity,
+        ProjectTeam, TaskOrder, Tema,
     ]
 
     @classmethod

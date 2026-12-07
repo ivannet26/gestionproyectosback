@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import time, timedelta
 from uuid import uuid4
 import unittest
 
@@ -68,18 +68,39 @@ class QuickActionsTests(unittest.TestCase):
         a.refresh_from_db()
         with self.assertRaises(PermissionDenied):
             operate(self.fixture.worker, p.pk, a.pk, uuid4(), "delete", task_revision(a))
-        with self.assertRaises(ValidationError):
-            operate(user, p.pk, a.pk, uuid4(), "delete", task_revision(a))
+        op = operate(user, p.pk, a.pk, uuid4(), "delete", task_revision(a))
+        self.assertFalse(favorites(user))
+        self.assertFalse(TaskDependency.objects.exists())
+        undo(user, p.pk, a.pk, op.pk)
+        self.assertEqual(len(favorites(user)), 1)
+        self.assertEqual(TaskDependency.objects.get().dependency_type, "FS")
 
-    def test_day_schedule_and_actor_checked_on_undo(self):
+    def test_hour_precision_and_actor_checked_on_undo(self):
         project = self.project()
-        task = self.task(project, 1)
+        task = self.task(project, 1, start_time=time(9), due_time=time(17, 30), calendar_precision="hour")
         admin = self.fixture.admin
         op = operate(admin, project.pk, task.pk, uuid4(), "unschedule", task_revision(task))
         task.refresh_from_db()
-        self.assertEqual((task.start_date, task.due_date), (None, None))
+        self.assertEqual((task.start_time, task.due_time, task.start_date, task.due_date), (None,) * 4)
         with self.assertRaises(NotFound):
             undo(self.fixture.worker, project.pk, task.pk, op.pk)
         undo(admin, project.pk, task.pk, op.pk)
         task.refresh_from_db()
-        self.assertEqual(task.start_date, self.fixture.today)
+        self.assertEqual((task.calendar_precision, task.start_time, task.due_time), ("hour", time(9), time(17, 30)))
+
+    def test_restore_is_atomic_when_a_linked_task_has_been_removed(self):
+        project = self.project()
+        tasks = [self.task(project, i) for i in range(3)]
+        source, first, second = tasks
+        user = self.fixture.admin
+        for target in (first, second):
+            manage_relation(user, project.pk, source.pk, {"target_id": target.pk, "name": "Consulta"})
+        source.refresh_from_db()
+        op = operate(user, project.pk, source.pk, uuid4(), "delete", task_revision(source))
+        second.refresh_from_db()
+        operate(user, project.pk, second.pk, uuid4(), "delete", task_revision(second))
+        with self.assertRaises(ValidationError):
+            undo(user, project.pk, source.pk, op.pk)
+        source.refresh_from_db()
+        self.assertTrue(source.archived)
+        self.assertFalse(TaskRelation.objects.filter(project=project).exists())

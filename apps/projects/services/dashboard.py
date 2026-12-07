@@ -1,0 +1,195 @@
+from collections import Counter
+from datetime import datetime, time, timedelta
+
+from django.db import DatabaseError
+from django.db.models import Case, Count, Exists, F, FilteredRelation, OuterRef, Q, Subquery, Sum, When, Window
+from django.db.models.fields.json import KT
+from django.db.models.functions import TruncDate, TruncTime
+from django.utils import timezone
+
+from ..models import ProjectTaskStatus, Task, TaskActivity, TaskAssignee, TaskDependency, TaskState
+from .access import assigned_to, visible_projects, visible_tasks
+from .scheduling import CALENDAR_ZONE
+from .statuses import STANDARD_NAMES
+
+
+def ratio(numerator, denominator):
+    return round(float(numerator) / denominator, 2) if denominator else None
+
+
+def portfolio(projects, tasks):
+    projects = projects.annotate(
+        scoped_task=FilteredRelation("task", condition=Q(task__id__in=Subquery(tasks.values("pk")))),
+    )
+    contributing = ~Q(scoped_task__state_code="CANCELADA")
+    rows = list(projects.values("id", "name", "state_code", "area_id").annotate(
+        task_count=Count("scoped_task"), progress_task_count=Count("scoped_task", filter=contributing),
+        progress_sum=Sum("scoped_task__progress", filter=contributing),
+    ).order_by("id"))
+    progress_sum = 0
+    progress_count = 0
+    for row in rows:
+        count = row["progress_task_count"]
+        progress = row.pop("progress_sum") or 0
+        row["progress_percent"] = ratio(progress, count)
+        progress_sum += progress
+        progress_count += count
+    return rows, ratio(progress_sum, progress_count), progress_count
+
+
+def state_distribution(tasks):
+    counts = list(tasks.order_by().values("project_id", "state_code").annotate(count=Count("id")))
+    if not counts:
+        return []
+    codes = {row["state_code"] for row in counts}
+    names = dict(TaskState.objects.filter(code__in=codes).values_list("code", "name"))
+    labels = {(pid, code): name for pid, code, name in ProjectTaskStatus.objects.filter(
+        project_id__in=tasks.values("project_id"), code__in=codes
+    ).values_list("project_id", "code", "name")}
+    grouped = Counter()
+    for row in counts:
+        code = row["state_code"]
+        name = labels.get((row["project_id"], code), STANDARD_NAMES.get(code, names.get(code, code)))
+        grouped[code, name] += row["count"]
+    return [{"code": code, "name": name, "count": count}
+            for (code, name), count in sorted(grouped.items())]
+
+
+def workload(tasks):
+    areas = list(tasks.values("project__area_id", "project__area__name").annotate(count=Count("id"))
+                 .order_by("-count", "project__area_id"))
+    people = Counter()
+    primary = tasks.exclude(responsible_id=None).values_list(
+        "responsible_id", "responsible__first_names", "responsible__last_names"
+    ).annotate(count=Count("id"))
+    extra = TaskAssignee.objects.filter(task_id__in=tasks.values("pk")).filter(
+        Q(task__responsible_id=None) | ~Q(worker_id=F("task__responsible_id"))
+    ).values_list("worker_id", "worker__first_names", "worker__last_names").annotate(count=Count("id"))
+    for rows in (primary, extra):
+        for worker, first, last, count in rows:
+            people[worker, f"{first} {last}".strip()] += count
+    return {
+        "areas": [{"id": a["project__area_id"], "name": a["project__area__name"], "count": a["count"]}
+                  for a in areas],
+        "responsibles": [{"id": worker, "name": name, "count": count}
+                         for (worker, name), count in sorted(people.items(), key=lambda p: (-p[1], p[0]))],
+    }
+
+
+def attention_list(tasks):
+    hour = Case(When(calendar_precision="hour", due_time__gt=time.min, then=F("due_time")))
+    rows = list(tasks.annotate(total=Window(Count("id"))).order_by(
+        F("due_date").asc(nulls_last=True), hour.asc(nulls_last=True), "id"
+    ).values("id", "name", "project_id", "due_date", "due_time", "calendar_precision", "total")[:10])
+    total = rows[0]["total"] if rows else 0
+    for row in rows:
+        del row["total"]
+    return {"total": total, "items": rows}
+
+
+def historical_completions(tasks, lower, upper):
+    successful = TaskState.objects.filter(terminal=True).exclude(code="CANCELADA").values("code")
+    events = TaskActivity.objects.filter(
+        task_id__in=tasks.values("pk"), field="state_code", action="changed",
+        created_at__gte=lower, created_at__lt=upper,
+    ).alias(source=KT("old_value__code"), target=KT("new_value__code")).filter(
+        target__in=successful, source__isnull=False,
+    ).exclude(source__in=successful)
+    events = events.annotate(day=TruncDate("created_at", tzinfo=CALENDAR_ZONE)).filter(
+        Q(task__actual_finished_at=None)
+        | Q(day__lt=TruncDate("task__actual_finished_at", tzinfo=CALENDAR_ZONE))
+    )
+    return dict(events.values_list("day").annotate(count=Count("task_id", distinct=True)))
+
+
+def operational(tasks, permitted, now):
+    today = now.date()
+    overdue = Q(due_date__lt=today) | Q(due_date=today, calendar_precision="hour",
+                                        due_time__gt=time.min, due_time__lt=now.time())
+    edges = TaskDependency.objects.filter(
+        successor_id=OuterRef("pk"), project_id=OuterRef("project_id"),
+        predecessor_id__in=permitted.values("pk"),
+    ).filter(
+        Q(dependency_type__in=("FS", "FF"), predecessor__actual_finished_at__isnull=True)
+        | Q(dependency_type__in=("SS", "SF"), predecessor__actual_started_at__isnull=True)
+    ).filter(Q(dependency_type__in=("FS", "SS"), successor__actual_started_at__isnull=True)
+             | Q(dependency_type__in=("FF", "SF"), successor__actual_finished_at__isnull=True))
+    summary = tasks.aggregate(pending_tasks=Count("id"), overdue_tasks=Count("id", filter=overdue),
+                              blocked_tasks=Count("id", filter=Q(state_code="BLOQUEADA")))
+    assigned = TaskAssignee.objects.filter(task_id=OuterRef("pk"))
+    return summary, {
+        "upcoming": attention_list(tasks.filter(due_date__range=(today, today + timedelta(days=6))).exclude(overdue)),
+        "blocked_or_conditioned": attention_list(tasks.filter(Q(state_code="BLOQUEADA") | Exists(edges))),
+        "unassigned": attention_list(tasks.filter(~Exists(assigned), responsible_id=None)),
+        "unscheduled": attention_list(tasks.filter(start_date=None, due_date=None)),
+    }
+
+
+def history(tasks, completed, start, end):
+    lower = datetime.combine(start, time.min, CALENDAR_ZONE)
+    upper = datetime.combine(end + timedelta(days=1), time.min, CALENDAR_ZONE)
+    created = dict(tasks.filter(created_at__gte=lower, created_at__lt=upper)
+                   .values_list(TruncDate("created_at", tzinfo=CALENDAR_ZONE)).annotate(count=Count("id")))
+    finishes = completed.filter(actual_finished_at__gte=lower, actual_finished_at__lt=upper).annotate(
+        day=TruncDate("actual_finished_at", tzinfo=CALENDAR_ZONE),
+        clock=TruncTime("actual_finished_at", tzinfo=CALENDAR_ZONE),
+    )
+    timed = Q(calendar_precision="hour", due_time__gt=time.min)
+    at_end_of_day = Q(clock=time.min, due_date=TruncDate(F("actual_finished_at") - timedelta(seconds=1),
+                                                         tzinfo=CALENDAR_ZONE))
+    uncertain = Q(due_date__isnull=False) & (
+        Q(calendar_precision__isnull=True) | Q(calendar_precision="hour", due_time__isnull=True)
+    ) & (Q(day=F("due_date")) | at_end_of_day)
+    known = Q(due_date__isnull=False) & ~uncertain
+    on_time = Q(day__lt=F("due_date")) | (Q(day=F("due_date")) & (~timed | Q(clock__lte=F("due_time"))))
+    on_time |= ~timed & at_end_of_day
+    daily = finishes.values("day").annotate(count=Count("id"), measured=Count("id", filter=known),
+                                            on_time=Count("id", filter=known & on_time),
+                                            uncertain=Count("id", filter=uncertain))
+    recorded = historical_completions(tasks, lower, upper)
+    measured = punctual = uncertain_count = 0
+    finished_count = 0
+    for row in daily:
+        recorded[row["day"]] = recorded.get(row["day"], 0) + row["count"]
+        finished_count += row["count"]
+        measured += row["measured"]
+        punctual += row["on_time"]
+        uncertain_count += row["uncertain"]
+    if None in created or None in recorded:
+        raise DatabaseError("MySQL no pudo convertir los eventos a la zona horaria del calendario.")
+    timeline = []
+    for offset in range((end - start).days + 1):
+        day = start + timedelta(days=offset)
+        timeline.append({"date": day, "created": created.get(day, 0), "completed": recorded.get(day, 0)})
+    return timeline, {
+        "assessed": measured, "on_time": punctual, "percent": ratio(punctual * 100, measured),
+        "without_deadline": finished_count - measured - uncertain_count,
+        "uncertain_precision": uncertain_count,
+        "without_finish_evidence": completed.filter(actual_finished_at=None).count(),
+    }
+
+
+def dashboard_statistics(user, params):
+    now = timezone.localtime(timezone.now(), CALENDAR_ZONE)
+    projects = visible_projects(user).exclude(state_code="CANCELADO")
+    for field in ("project_id", "area_id"):
+        if field in params:
+            projects = projects.filter(**{"pk" if field == "project_id" else field: params[field]})
+    permitted = visible_tasks(user, Task.objects.filter(project_id__in=projects.values("pk")))
+    tasks = permitted
+    if "responsible_id" in params:
+        tasks = assigned_to(tasks, params["responsible_id"])
+        projects = projects.filter(pk__in=tasks.values("project_id"))
+    terminal = TaskState.objects.filter(terminal=True).values("code")
+    open_tasks = tasks.exclude(state_code__in=terminal).exclude(project__state_code="FINALIZADO")
+    completed = tasks.filter(state_code__in=terminal).exclude(state_code="CANCELADA")
+    project_rows, progress, progress_count = portfolio(projects, tasks)
+    kpis, attention = operational(open_tasks, permitted, now)
+    timeline, deadlines = history(tasks, completed, params["start"], params["end"])
+    return {
+        "as_of": now, "start": params["start"], "end": params["end"],
+        "kpis": {**kpis, "active_projects": sum(p["state_code"] == "EN_CURSO" for p in project_rows),
+                 "progress_percent": progress, "progress_task_count": progress_count},
+        "timeline": timeline, "states": state_distribution(tasks), "projects": project_rows,
+        "workload": workload(open_tasks), "deadlines": deadlines, "attention": attention,
+    }

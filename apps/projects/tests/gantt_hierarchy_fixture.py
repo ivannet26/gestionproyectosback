@@ -35,7 +35,7 @@ def prepare_hierarchy(fixture, credentials):
         return fixture.request("post", f"{project.pk}/tasks/{task.pk}/move/", dict(mode="hierarchy", parent_id=parent, before_id=before,
             expected_revision=revision or current["move_revision"], state_code=state or current["state_code"]), user=user or fixture.admin)
 
-    baseline = list(Task.objects.filter(project=project).values("id", "state_code", "start_date", "due_date"))
+    baseline = list(Task.objects.filter(project=project).values("id", "state_code", "start_date", "due_date", "calendar_revision"))
     for task, parent in ((root, other.pk), (child, None), (child, leaf.pk), (child, child.pk)):
         count = TaskActivity.objects.count()
         response = move(task, parent)
@@ -57,10 +57,10 @@ def prepare_hierarchy(fixture, credentials):
     child.refresh_from_db()
     if child.parent_id != other.pk or Task.objects.get(pk=leaf.pk).parent_id != child.pk:
         raise RuntimeError("Branch was not retained")
-    if list(Task.objects.filter(project=project).values("id", "state_code", "start_date", "due_date")) != baseline:
+    if list(Task.objects.filter(project=project).values("id", "state_code", "start_date", "due_date", "calendar_revision")) != baseline:
         raise RuntimeError("Hierarchy modified calendar or state")
     move(child, root.pk)
-    checks.append("Atomic parent/order move preserves descendants, dates and states")
+    checks.append("Atomic parent/order move preserves descendants, dates, states and calendar revisions")
     revision = fixture.request("get", f"{project.pk}/tasks/{root.pk}/", user=fixture.admin).json()["task"]["move_revision"]
     barrier = Barrier(2)
     original = ordering.project_for_user
