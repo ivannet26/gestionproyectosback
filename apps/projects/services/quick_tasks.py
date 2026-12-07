@@ -20,8 +20,8 @@ def favorites(user):
     )
     tasks = TaskFavorite.objects.filter(user=user, task__project__in=projects)
     if user.global_role != "ADMINISTRADOR":
-        additional = TaskAssignee.objects.filter(worker_id=user.worker_id).values("task_id")
-        tasks = tasks.filter(Q(task__responsible_id=user.worker_id) | Q(task_id__in=additional))
+        additional = TaskAssignee.objects.filter(worker_id=user.pk).values("task_id")
+        tasks = tasks.filter(Q(task__responsible_id=user.pk) | Q(task_id__in=additional))
     rows = [(at, pk, project, None, name) for at, pk, project, name in project_rows]
     rows.extend(tasks.values_list("added_at", "id", "task__project_id", "task_id", "task__name"))
     return [dict(project_id=p, task_id=t, name=name) for _, _, p, t, name in sorted(rows, key=lambda row: row[:2])]

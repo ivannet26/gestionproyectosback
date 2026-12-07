@@ -13,12 +13,15 @@ from .serializers import (
     DependencySerializer,
     MyWorkPrioritiesQuerySerializer,
     MyWorkPrioritiesResponseSerializer,
+    MyWorkRecentQuerySerializer,
+    MyWorkRecentResponseSerializer,
     MyWorkSummaryResponseSerializer,
     MyWorkTasksQuerySerializer,
     MyWorkTasksResponseSerializer,
     MyWorkUpcomingQuerySerializer,
     MyWorkUpcomingResponseSerializer,
     ProjectCreateSerializer,
+    ProjectUpdateSerializer,
     ProjectListQuerySerializer,
     ProjectFavoriteSerializer,
     ProjectMetricsQuerySerializer,
@@ -41,9 +44,9 @@ from .services.charts import project_chart_data
 from .services.dependency_undo import issue_undo
 from .services.favorites import set_project_favorite
 from .services.listings import project_area_page, project_page
-from .services.my_work import my_work_page, my_work_priorities, my_work_summary, my_work_upcoming
+from .services.my_work import my_work_page, my_work_priorities, my_work_recent, my_work_summary, my_work_upcoming
 from .services.presentation import task_snapshot, task_snapshots
-from .services.projects import add_project_participants, create_project, project_snapshot, set_project_member_role, worker_candidates
+from .services.projects import add_project_participants, create_project, project_snapshot, set_project_member_role, update_project, worker_candidates
 from .services.tasks import change_task_state, create_task, edit_task, manage_dependency
 from .services.statuses import catalog_states, configure_task_states, status_configuration
 from .services.state_templates import project_templates, save_template
@@ -123,8 +126,15 @@ class ProjectListView(ProjectApiView):
 
 
 class ProjectDetailView(ProjectApiView):
+    serializer_class = ProjectUpdateSerializer
+
     def get(self, request, project_id):
         return Response(project_snapshot(project_for_user(request.user, project_id), request.user, detailed=True))
+
+    def patch(self, request, project_id):
+        serializer = ProjectUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(update_project(request.user, project_id, serializer.validated_data))
 
 
 class ProjectMemberRoleView(ProjectApiView):
@@ -420,3 +430,11 @@ class MyWorkPrioritiesView(ProjectApiView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         return Response(my_work_priorities(request.user, data["priority"], data["limit"]))
+
+
+class MyWorkRecentView(ProjectApiView):
+    @extend_schema(parameters=[MyWorkRecentQuerySerializer], responses={200: MyWorkRecentResponseSerializer})
+    def get(self, request):
+        serializer = MyWorkRecentQuerySerializer(data=request.query_params.dict())
+        serializer.is_valid(raise_exception=True)
+        return Response(my_work_recent(request.user, serializer.validated_data["limit"]))

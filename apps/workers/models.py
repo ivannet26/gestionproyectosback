@@ -1,21 +1,84 @@
+from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.db import models
+from django.utils import timezone
 
 from apps.organization.models import Area, Specialty
 
+ROLES = ("ADMINISTRADOR", "TRABAJADOR")
 
-class Worker(models.Model):
+
+class SegundoDateTimeField(models.DateTimeField):
+    def db_type(self, connection):
+        if connection.vendor == "mysql":
+            return "datetime"
+        return super().db_type(connection)
+
+    def pre_save(self, model_instance, add):
+        value = super().pre_save(model_instance, add)
+        if value is not None:
+            value = value.replace(microsecond=0)
+            setattr(model_instance, self.attname, value)
+        return value
+
+
+class TrabajadorManager(BaseUserManager):
+    def get_by_natural_key(self, username):
+        return self.get(email=username)
+
+
+class Worker(AbstractBaseUser):
     id = models.BigAutoField(primary_key=True)
     area = models.ForeignKey(Area, on_delete=models.DO_NOTHING, db_column="area_id", null=True, blank=True)
     code = models.CharField(max_length=30, db_column="codigo", unique=True)
     first_names = models.CharField(max_length=100, db_column="nombres")
     last_names = models.CharField(max_length=120, db_column="apellidos")
     email = models.EmailField(max_length=254, db_column="correo", null=True, blank=True, unique=True)
+    password = models.CharField(max_length=255, db_column="password_hash")
+    rol = models.CharField(
+        max_length=24,
+        db_column="rol",
+        choices=[(role, role) for role in ROLES],
+        default="TRABAJADOR",
+    )
     weekly_hours = models.DecimalField(
-        max_digits=5, decimal_places=2, db_column="horas_semanales", default=40, blank=True
+        max_digits=5, decimal_places=2, db_column="horas_semanales", default=40
     )
     active = models.BooleanField(db_column="activo", default=True)
     all_areas = models.BooleanField(default=False, db_column="todas_las_areas")
+    created_at = SegundoDateTimeField(db_column="creado_en", auto_now_add=True)
+    updated_at = SegundoDateTimeField(db_column="actualizado_en", auto_now=True)
     specialties = models.ManyToManyField(Specialty, through="WorkerSpecialty", related_name="workers")
+    last_login = None
+
+    USERNAME_FIELD = "email"
+    REQUIRED_FIELDS = []
+    objects = TrabajadorManager()
+
+    @property
+    def nombre_completo(self):
+        return f"{self.first_names} {self.last_names}".strip()
+
+    @property
+    def global_role(self):
+        return self.rol
+
+    @property
+    def is_active(self):
+        return self.active
+
+    @property
+    def is_staff(self):
+        return self.rol == "ADMINISTRADOR"
+
+    @property
+    def is_superuser(self):
+        return False
+
+    def has_perm(self, perm, obj=None):
+        return False
+
+    def has_module_perms(self, app_label):
+        return False
 
     class Meta:
         db_table = "trabajador"
@@ -23,6 +86,9 @@ class Worker(models.Model):
 
     def __str__(self):
         return f"{self.code} - {self.first_names} {self.last_names}"
+
+
+Trabajador = Worker
 
 
 class WorkerArea(models.Model):

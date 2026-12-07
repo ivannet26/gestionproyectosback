@@ -24,11 +24,11 @@ def visible_project_ids(user):
 
 
 def assigned_tasks(user):
-    additional = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.worker_id)
+    additional = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.pk)
     return (
         Task.objects.filter(project_id__in=visible_project_ids(user))
         .annotate(is_additional_assignee=Exists(additional))
-        .filter(Q(responsible_id=user.worker_id) | Q(is_additional_assignee=True))
+        .filter(Q(responsible_id=user.pk) | Q(is_additional_assignee=True))
     )
 
 
@@ -184,13 +184,15 @@ def my_work_page(user, query):
     if categories:
         tasks = only_categories(tasks, index, project_ids, categories)
     due = query.get("due", "any")
-    if due in ("overdue", "today", "week"):
+    if due in ("overdue", "today", "today_overdue", "week"):
         if not categories:
             tasks = without_finished(tasks, index, project_ids)
         if due == "overdue":
             tasks = tasks.filter(due_date__lt=today)
         elif due == "today":
             tasks = tasks.filter(due_date=today)
+        elif due == "today_overdue":
+            tasks = tasks.filter(due_date__lte=today)
         else:
             tasks = tasks.filter(due_date__gt=today, due_date__lte=today + timedelta(days=7))
     elif due == "none":
@@ -239,3 +241,12 @@ def my_work_priorities(user, priorities, limit):
     ]
     candidates.sort(key=lambda row: (row["priority"], row["due_date"] or date.max, row["id"]))
     return {"tasks": items_by_ids(tasks, [row["id"] for row in candidates[:limit]], index, today)}
+
+
+def my_work_recent(user, limit):
+    today = timezone.localdate()
+    tasks = assigned_tasks(user)
+    project_ids = list(tasks.values_list("project_id", flat=True).distinct())
+    index = state_index(project_ids)
+    rows = detailed(tasks).order_by("-updated_at", "-pk")[:limit]
+    return {"tasks": [task_item(task, index, today) for task in rows]}

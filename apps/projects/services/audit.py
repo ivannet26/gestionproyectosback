@@ -18,7 +18,7 @@ def record_activity(task, action, *, field="", old=None, new=None, related_task_
     user, operation_id = context
     TaskActivity.objects.create(
         project_id=task.project_id, task_id=task.pk, operation_id=operation_id,
-        actor_id=user.pk, actor_name=f"{user.worker.first_names} {user.worker.last_names}".strip(),
+        actor_id=user.pk, actor_name=f"{user.first_names} {user.last_names}".strip(),
         action=action, field=field, old_value=old, new_value=new, related_task_id=related_task_id,
     )
 

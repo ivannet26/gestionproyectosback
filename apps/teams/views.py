@@ -49,7 +49,7 @@ class TeamViewSet(viewsets.ModelViewSet):
         mine = self.request.query_params.get("mine")
         if (mine in ("true", "1") or self.action == "mine") and getattr(self.request.user, "global_role", None) != "ADMINISTRADOR":
             queryset = queryset.filter(
-                members__worker_id=self.request.user.worker_id,
+                members__worker_id=self.request.user.pk,
                 members__left_date__isnull=True,
             ).distinct()
         return queryset.annotate(active_members=Count("members", filter=Q(members__left_date__isnull=True)))

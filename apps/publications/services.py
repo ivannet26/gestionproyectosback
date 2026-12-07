@@ -62,19 +62,19 @@ def publication_queryset(user):
         applied=Exists(
             PublicationAssignment.objects.filter(
                 publication_id=OuterRef("pk"),
-                worker_id=user.worker_id,
+                worker_id=user.pk,
                 cancelled=False,
             )
         ),
         project_member=Exists(
             ProjectMember.objects.filter(
                 project_id=OuterRef("project_id"),
-                worker_id=user.worker_id,
+                worker_id=user.pk,
                 active=True,
             )
         ),
     ).filter(
-        project__area_id__in=authorized_areas(user.worker).values("pk"),
+        project__area_id__in=authorized_areas(user).values("pk"),
         project__archived=False,
         project__state_code__in=ProjectState.objects.filter(terminal=False).values("pk"),
         state=PublicationState.OPEN,
@@ -149,11 +149,11 @@ def publication_snapshot(publication, user):
     if user.global_role == "TRABAJADOR":
         if applied is None:
             applied = PublicationAssignment.objects.filter(
-                publication_id=publication.pk, worker_id=user.worker_id, cancelled=False,
+                publication_id=publication.pk, worker_id=user.pk, cancelled=False,
             ).exists()
         if project_member is None:
             project_member = ProjectMember.objects.filter(
-                project=project, worker_id=user.worker_id, active=True
+                project=project, worker_id=user.pk, active=True
             ).exists()
     return {
         "id": publication.pk,

@@ -78,11 +78,11 @@ def create_task(user, project_id, data):
         rule = state_rule(project, data["state_code"])
         if user.global_role != "ADMINISTRADOR":
             if not supervises_project(user, project):
-                if set(assignee_ids) - {user.worker_id}:
+                if set(assignee_ids) - {user.pk}:
                     raise PermissionDenied(
                         "Solo el Administrador o el coordinador del proyecto pueden asignar tareas a otros trabajadores"
                     )
-                assignee_ids = [user.worker_id]
+                assignee_ids = [user.pk]
             if rule != "PENDIENTE":
                 raise ValidationError(
                     {"state_code": "Crea la tarea pendiente y usa las transiciones autorizadas para cambiar su estado"}

@@ -18,7 +18,7 @@ def supervises_project(user, project):
         user.global_role == "TRABAJADOR"
         and ProjectMember.objects.filter(
             project=project,
-            worker_id=user.worker_id,
+            worker_id=user.pk,
             active=True,
             project_role__in=("RESPONSABLE", "REVISOR"),
         ).exists()
@@ -30,7 +30,7 @@ def can_access_project(user, area_id, *, is_member, is_assigned):
         return False
     if user.global_role == "ADMINISTRADOR":
         return True
-    return bool(is_member and is_assigned and authorized_areas(user.worker).filter(pk=area_id).exists())
+    return bool(is_member and is_assigned and authorized_areas(user).filter(pk=area_id).exists())
 
 
 def can_supervise_project(user, area_id, *, is_member, project_role):
@@ -41,7 +41,7 @@ def can_supervise_project(user, area_id, *, is_member, project_role):
     return bool(
         is_member
         and project_role in ("RESPONSABLE", "REVISOR")
-        and authorized_areas(user.worker).filter(pk=area_id).exists()
+        and authorized_areas(user).filter(pk=area_id).exists()
     )
 
 
@@ -51,11 +51,11 @@ def visible_projects(user, *, assigned_only=False):
         return projects
     if user.global_role != "TRABAJADOR":
         raise PermissionDenied("Cuenta no autorizada")
-    areas = authorized_areas(user.worker).values_list("pk", flat=True)
-    members = ProjectMember.objects.filter(project_id=OuterRef("pk"), worker_id=user.worker_id)
+    areas = authorized_areas(user).values_list("pk", flat=True)
+    members = ProjectMember.objects.filter(project_id=OuterRef("pk"), worker_id=user.pk)
     assigned_teams = ProjectTeam.objects.filter(
         project_id=OuterRef("pk"),
-        team__members__worker_id=user.worker_id,
+        team__members__worker_id=user.pk,
         team__members__left_date__isnull=True,
     )
     projects = projects.filter(area_id__in=areas).annotate(
@@ -88,9 +88,9 @@ def tasks_for_user(user, project):
     tasks = Task.objects.filter(project=project)
     if user.global_role == "ADMINISTRADOR":
         return tasks
-    assignments = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.worker_id)
+    assignments = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.pk)
     return tasks.annotate(is_additional_assignee=Exists(assignments)).filter(
-        Q(responsible_id=user.worker_id) | Q(is_additional_assignee=True)
+        Q(responsible_id=user.pk) | Q(is_additional_assignee=True)
     )
 
 
@@ -107,12 +107,12 @@ def task_for_user(user, project, task_id, lock=False):
 def require_task_permission(user, project, task, permission):
     if supervises_project(user, project):
         return
-    assigned = task.responsible_id == user.worker_id or TaskAssignee.objects.filter(
-        task=task, worker_id=user.worker_id,
+    assigned = task.responsible_id == user.pk or TaskAssignee.objects.filter(
+        task=task, worker_id=user.pk,
     ).exists()
     if user.global_role != "TRABAJADOR" or not assigned or not getattr(project, permission):
         raise PermissionDenied("No tienes permiso para modificar esta tarea")
-    if not ProjectMember.objects.filter(project=project, worker_id=user.worker_id, active=True).exists():
+    if not ProjectMember.objects.filter(project=project, worker_id=user.pk, active=True).exists():
         raise PermissionDenied("Se requiere participación activa en el proyecto")
 
 
@@ -125,7 +125,7 @@ def can_create_tasks(user, project):
         return False
     member = ProjectMember.objects.filter(
         project=project,
-        worker_id=user.worker_id,
+        worker_id=user.pk,
         active=True,
         worker__active=True,
     ).exists()

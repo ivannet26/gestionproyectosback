@@ -62,6 +62,19 @@ class ProjectCreateSerializer(StrictSerializer):
         return attrs
 
 
+class ProjectUpdateSerializer(StrictSerializer):
+    name = serializers.CharField(max_length=180, required=False, allow_blank=True)
+    description = serializers.CharField(max_length=10000, required=False, allow_blank=True, allow_null=True)
+    end_date = serializers.DateField(required=False, allow_null=True)
+    area_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=False,
+        max_length=1,
+        error_messages={"empty": "Selecciona un área", "max_length": "Selecciona exactamente un área"},
+    )
+
+
 def validate_labels(labels):
     keys = {(item["name"].casefold(), item["kind"]) for item in labels}
     if len(keys) != len(labels):
@@ -449,7 +462,9 @@ class MyWorkTasksQuerySerializer(ListQuerySerializer):
     project_id = serializers.IntegerField(min_value=1, required=False)
     priority = serializers.IntegerField(min_value=1, max_value=4, required=False)
     state_category = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")
-    due = serializers.ChoiceField(choices=("any", "overdue", "today", "week", "none"), required=False, default="any")
+    due = serializers.ChoiceField(
+        choices=("any", "overdue", "today", "today_overdue", "week", "none"), required=False, default="any"
+    )
 
     def validate_state_category(self, value):
         codes = [code for code in value.split(",") if code]
@@ -503,4 +518,12 @@ class MyWorkPrioritiesQuerySerializer(StrictSerializer):
 
 
 class MyWorkPrioritiesResponseSerializer(StrictSerializer):
+    tasks = MyWorkItemSerializer(many=True)
+
+
+class MyWorkRecentQuerySerializer(StrictSerializer):
+    limit = serializers.IntegerField(min_value=1, max_value=50, required=False, default=20)
+
+
+class MyWorkRecentResponseSerializer(StrictSerializer):
     tasks = MyWorkItemSerializer(many=True)

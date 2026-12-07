@@ -5,7 +5,6 @@ from django.db.models import Count
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
-from apps.authentication.models import User
 from apps.organization.models import Area
 from apps.organization.services.areas import active_area_ids
 from apps.workers.models import Worker
@@ -64,7 +63,7 @@ def project_snapshot(project, user, detailed=False, *, areas=None, create_tasks=
         )
         members = ProjectMember.objects.filter(project=project, active=True, worker__in=eligible_project_workers(project))
         if not admin:
-            members = members.filter(worker_id=user.worker_id)
+            members = members.filter(worker_id=user.pk)
         result["participants"] = [
             {
                 "id": member.worker_id,
@@ -86,7 +85,7 @@ def project_snapshots(projects, user):
         memberships = dict(
             ProjectMember.objects.filter(
                 project__in=projects,
-                worker_id=user.worker_id,
+                worker_id=user.pk,
                 active=True,
                 worker__active=True,
             ).values_list("project_id", "project_role")
@@ -153,7 +152,6 @@ def create_project(user, data):
                 raise ValidationError({"team_ids": "Cada equipo seleccionado debe aportar integrantes elegibles"})
             worker_ids = sorted({person["id"] for team in teams for person in team["members"] if person["eligible"]})
         list(Worker.objects.select_for_update().filter(pk__in=worker_ids).order_by("pk"))
-        list(User.objects.select_for_update().filter(worker_id__in=worker_ids).order_by("pk"))
         workers = list(eligible_workers(areas).filter(pk__in=worker_ids))
         if len(workers) != len(worker_ids):
             raise ValidationError({"worker_ids": "Hay trabajadores no elegibles para el área seleccionada"})
@@ -187,6 +185,34 @@ def create_project(user, data):
     return project
 
 
+def update_project(user, project_id, data):
+    require_admin(user)
+    with audit_actor(user), transaction.atomic():
+        project = Project.objects.select_for_update().filter(pk=project_id).first()
+        if project is None:
+            raise NotFound("Proyecto no disponible")
+        if "name" in data:
+            name = data["name"].strip()
+            if not name:
+                raise ValidationError({"name": "El proyecto necesita un nombre"})
+            project.name = name
+        if "description" in data:
+            project.description = data["description"]
+        if "area_ids" in data:
+            area = Area.objects.filter(pk=data["area_ids"][0], active=True).first()
+            if area is None:
+                raise ValidationError({"area_ids": "Selecciona un área activa válida"})
+            project.area = area
+        if "end_date" in data:
+            end_date = data["end_date"]
+            if end_date is not None and project.start_date and end_date < project.start_date:
+                raise ValidationError({"end_date": "La fecha final no puede ser anterior al inicio"})
+            project.end_date = end_date
+        project.updated_at = timezone.now()
+        project.save()
+    return project_snapshot(project, user, detailed=True)
+
+
 def add_project_participants(user, project_id, data):
     from .teams import team_options
     require_admin(user)
@@ -204,7 +230,6 @@ def add_project_participants(user, project_id, data):
                 raise ValidationError({"team_ids": "Cada equipo seleccionado debe aportar integrantes elegibles"})
             worker_ids = sorted({person["id"] for team in teams for person in team["members"] if person["eligible"]})
         list(Worker.objects.select_for_update().filter(pk__in=worker_ids).order_by("pk"))
-        list(User.objects.select_for_update().filter(worker_id__in=worker_ids).order_by("pk"))
         workers = list(eligible_workers(areas).filter(pk__in=worker_ids))
         if len(workers) != len(worker_ids):
             raise ValidationError({"worker_ids": "Hay trabajadores no elegibles para el área seleccionada"})

@@ -63,7 +63,7 @@ class MyWorkTests(unittest.TestCase):
         return task
 
     def test_endpoints_require_authentication(self):
-        for path in ("summary/", "tasks/", "upcoming/", "priorities/"):
+        for path in ("summary/", "tasks/", "upcoming/", "priorities/", "recent/"):
             with self.subTest(path=path):
                 self.assertEqual(self.get(path).status_code, 401)
 
@@ -111,6 +111,7 @@ class MyWorkTests(unittest.TestCase):
 
         self.assertEqual(ids("tasks/?priority=1"), {urgent.pk})
         self.assertEqual(ids("tasks/?due=overdue"), {urgent.pk})
+        self.assertEqual(ids("tasks/?due=today_overdue"), {urgent.pk})
         self.assertEqual(ids("tasks/?due=none"), {without_date.pk})
         self.assertEqual(ids("tasks/?state_category=closed"), {closed.pk})
         self.assertEqual(ids("tasks/?state_category=not_started,active"), {urgent.pk, without_date.pk})
@@ -167,6 +168,17 @@ class MyWorkTests(unittest.TestCase):
         self.assertEqual(self.get("priorities/?priority=alta", self.worker).status_code, 400)
         self.assertEqual(self.get("priorities/?otro=1", self.worker).status_code, 400)
         self.assertNotIn(closed_high.pk, [item["id"] for item in data["tasks"]])
+
+    def test_recent_orders_by_latest_update_and_respects_limit(self):
+        first = self.task(responsible_id=self.worker.worker_id, name="Primera")
+        second = self.task(responsible_id=self.worker.worker_id, name="Segunda")
+        self.hidden_task(name="Oculta")
+
+        data = self.get("recent/?limit=1", self.worker).json()
+        self.assertEqual([item["id"] for item in data["tasks"]], [second.pk])
+        full = self.get("recent/", self.worker).json()
+        self.assertEqual([item["id"] for item in full["tasks"]], [second.pk, first.pk])
+        self.assertEqual(self.get("recent/?limit=0", self.worker).status_code, 400)
 
     def test_summary_query_count_does_not_grow_with_task_count(self):
         self.task(responsible_id=self.worker.worker_id, priority=1)

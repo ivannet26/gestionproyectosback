@@ -22,7 +22,7 @@ def task_snapshots(tasks, project, user, *, with_order=True):
         None
         if admin
         else (
-            ProjectMember.objects.filter(project=project, worker_id=user.worker_id, active=True)
+            ProjectMember.objects.filter(project=project, worker_id=user.pk, active=True)
             .values("project_role", "worker__active")
             .first()
         )
@@ -77,8 +77,8 @@ def task_snapshots(tasks, project, user, *, with_order=True):
     dependencies = TaskDependency.objects.filter(successor__in=tasks)
     if not admin:
         dependencies = dependencies.filter(
-            Q(predecessor__responsible_id=user.worker_id)
-            | Q(predecessor_id__in=TaskAssignee.objects.filter(worker_id=user.worker_id).values("task_id"))
+            Q(predecessor__responsible_id=user.pk)
+            | Q(predecessor_id__in=TaskAssignee.objects.filter(worker_id=user.pk).values("task_id"))
         )
     dependencies_by_task = defaultdict(list)
     links_by_task = defaultdict(list)
@@ -121,7 +121,7 @@ def task_snapshot_from_context(
     task, user, states, labels, dependencies, transitions, *, admin, terminal, manageable,
     member, supervises, worker_edit, worker_state, can_create, assignees, metadata,
 ):
-    assigned = any(worker["id"] == user.worker_id for worker in assignees)
+    assigned = any(worker["id"] == user.pk for worker in assignees)
     can_edit = not terminal and (supervises or (assigned and member and worker_edit))
     can_state = not terminal and (supervises or (assigned and member and worker_state))
     return {

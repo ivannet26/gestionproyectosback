@@ -22,14 +22,13 @@ from apps.workers.validators import gmail_address
 
 from .audit import record_auth_event
 from .mail import DeliveryError, send_link
-from .models import AuthToken, RecoveryRequest, User
+from .models import AuthToken, RecoveryRequest
 from .security import (
     IsAdministrator,
     check_throttle,
     clear_throttle,
     consume_send_quota,
     record_failure,
-    role_annotation,
     unlock_account,
 )
 from .serializers import (
@@ -53,22 +52,21 @@ from .tokens import InvalidToken, consume_stored, decode_token, issue_access, is
 
 
 def profile(user):
-    worker = user.worker
     return {
         "id": user.pk,
-        "name": f"{worker.first_names} {worker.last_names}".strip(),
-        "first_names": worker.first_names,
-        "last_names": worker.last_names,
-        "email": worker.email,
+        "name": f"{user.first_names} {user.last_names}".strip(),
+        "first_names": user.first_names,
+        "last_names": user.last_names,
+        "email": user.email,
         "role": user.global_role,
-        "weekly_hours": str(worker.weekly_hours),
-        "area_id": worker.area_id,
+        "weekly_hours": str(user.weekly_hours),
+        "area_id": user.area_id,
         "permissions": {
             "manage_accounts": user.global_role == "ADMINISTRADOR",
             "manage_projects": user.global_role == "ADMINISTRADOR",
             "supervise_projects": user.global_role == "ADMINISTRADOR",
         },
-        **area_summary(worker),
+        **area_summary(user),
     }
 
 
@@ -116,12 +114,10 @@ class LoginView(APIView):
         with transaction.atomic():
             try:
                 user = (
-                    User.objects.select_related("worker")
-                    .annotate(_role_code=role_annotation())
-                    .select_for_update()
-                    .get(worker__email__iexact=email)
+                    Worker.objects.select_for_update()
+                    .get(email__iexact=email)
                 )
-            except (User.DoesNotExist, User.MultipleObjectsReturned):
+            except (Worker.DoesNotExist, Worker.MultipleObjectsReturned):
                 user = None
             if not user or not eligible(user) or not user.check_password(password):
                 record_failure(email, "login")
@@ -145,9 +141,7 @@ def refresh_view(request):
         claims = decode_token(token, "refresh")
         with transaction.atomic():
             user = (
-                User.objects.select_related("worker")
-                .annotate(_role_code=role_annotation())
-                .select_for_update()
+                Worker.objects.select_for_update()
                 .get(pk=int(claims["sub"]))
             )
             _, expires_at = consume_stored(token, "refresh", user=user)
@@ -155,7 +149,7 @@ def refresh_view(request):
                 raise InvalidToken
             refresh = issue_stored(user, "refresh", expires_at)
             payload = {"access": issue_access(user, expires_at), "user": profile(user)}
-    except (InvalidToken, User.DoesNotExist):
+    except (InvalidToken, Worker.DoesNotExist):
         return cookie_response({"detail": "Sesión expirada"}, clear=True, status_code=401)
     return cookie_response(payload, refresh, expires_at)
 
@@ -186,8 +180,7 @@ class MeView(APIView):
         return Response(profile(request.user))
 
     def patch(self, request):
-        user = request.user
-        worker = user.worker
+        worker = request.user
         data = request.data or {}
         if "first_names" in data:
             worker.first_names = str(data.get("first_names") or "").strip()
@@ -209,13 +202,11 @@ class MeView(APIView):
             if hours <= 0 or hours > 168:
                 raise ValidationError({"weekly_hours": "Indica entre 0.01 y 168 horas semanales."})
             worker.weekly_hours = hours
-        worker.save()
-
         password = data.get("password")
         if password:
-            user.set_password(str(password))
-            user.save(update_fields=["password"])
-        return Response(profile(user))
+            worker.set_password(str(password))
+        worker.save()
+        return Response(profile(worker))
 
 
 class RecoveryRequestView(APIView):
@@ -230,9 +221,9 @@ class RecoveryRequestView(APIView):
         consume_send_quota("recovery", email)
         with transaction.atomic():
             user = (
-                User.objects.select_related("worker", "worker__area")
+                Worker.objects.select_related("area")
                 .select_for_update()
-                .filter(worker__email__iexact=email)
+                .filter(email__iexact=email)
                 .first()
             )
             if (
@@ -255,7 +246,7 @@ class LinkPreviewView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             return Response(link_details(serializer.validated_data["token"], purpose))
-        except (InvalidToken, User.DoesNotExist):
+        except (InvalidToken, Worker.DoesNotExist):
             return Response({"detail": "Enlace inválido o vencido"}, status=400)
 
 
@@ -267,7 +258,7 @@ class LinkPasswordValidationView(APIView):
     def post(self, request, purpose):
         try:
             validate_link_password(request.data, purpose)
-        except (InvalidToken, User.DoesNotExist):
+        except (InvalidToken, Worker.DoesNotExist):
             return Response({"detail": "Enlace inválido o vencido"}, status=400)
         return Response({"valid": True})
 
@@ -281,7 +272,7 @@ class PasswordCompletionView(APIView):
     def post(self, request):
         try:
             complete_password(request.data, self.purpose)
-        except (InvalidToken, User.DoesNotExist):
+        except (InvalidToken, Worker.DoesNotExist):
             return Response({"detail": "Enlace inválido o vencido"}, status=400)
         message = (
             "Cuenta activada. Ya puedes iniciar sesión"
@@ -332,13 +323,13 @@ class AdminUnlockView(APIView):
     permission_classes = [IsAdministrator]
 
     def post(self, request, account_id):
-        user = User.objects.select_related("worker").filter(pk=account_id).first()
+        user = Worker.objects.filter(pk=account_id).first()
         if user is None:
             return Response(
                 {"detail": "La cuenta no existe o fue eliminada. Actualiza la lista e intenta de nuevo."},
                 status=404,
             )
-        unlock_account(user.worker.email)
+        unlock_account(user.email)
         record_auth_event(
             "account_unlocked",
             actor_id=request.user.pk,
@@ -362,7 +353,7 @@ class AdminIssueResetView(APIView):
     def post(self, request, request_id):
         with transaction.atomic():
             entry = (
-                RecoveryRequest.objects.select_related("user", "user__worker", "user__worker__area")
+                RecoveryRequest.objects.select_related("user", "user__area")
                 .select_for_update()
                 .filter(pk=request_id, resolved_at__isnull=True)
                 .first()
@@ -373,7 +364,7 @@ class AdminIssueResetView(APIView):
             expires_at = timezone.now() + timedelta(hours=settings.AUTH_LINK_HOURS)
             token = issue_stored(entry.user, "reset", expires_at, revoke_previous=True)
             try:
-                send_link(entry.user.worker.email, entry.user.worker.first_names, "reset", token)
+                send_link(entry.user.email, entry.user.first_names, "reset", token)
             except DeliveryError:
                 record_auth_event(
                     "recovery_reset_failed",

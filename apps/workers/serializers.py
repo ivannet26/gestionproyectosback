@@ -1,5 +1,6 @@
 from uuid import uuid4
 
+from django.contrib.auth.hashers import make_password
 from django.db import transaction
 from rest_framework import serializers
 
@@ -68,6 +69,7 @@ class WorkerSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data.setdefault("code", f"W-{uuid4().hex[:8].upper()}")
+        validated_data.setdefault("password", make_password(None))
         specialties_data = validated_data.pop("worker_specialties", [])
         with transaction.atomic():
             worker = Worker.objects.create(**validated_data)

@@ -1,6 +1,7 @@
 import hashlib
 import json
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -79,7 +80,7 @@ class Project(models.Model):
 class ProjectFavorite(models.Model):
     added_at = models.DateTimeField(default=timezone.now)
     user = models.ForeignKey(
-        "autenticacion.User", on_delete=models.CASCADE, db_constraint=False, db_column="usuario_id"
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, db_constraint=False, db_column="usuario_id"
     )
     project = models.ForeignKey(
         Project, on_delete=models.CASCADE, db_constraint=False, db_column="proyecto_id"
@@ -288,7 +289,7 @@ class TaskLabel(models.Model):
 
 
 class TaskCalendarIntent(models.Model):
-    actor = models.ForeignKey("autenticacion.User", on_delete=models.DO_NOTHING, db_constraint=False)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.DO_NOTHING, db_constraint=False)
     task = models.ForeignKey(Task, on_delete=models.DO_NOTHING, db_constraint=False)
     operation = models.CharField(max_length=32, default="calendar_patch")
     key = models.UUIDField()
@@ -306,7 +307,7 @@ class TaskCalendarIntent(models.Model):
 
 
 class TaskFavorite(models.Model):
-    user = models.ForeignKey("autenticacion.User", on_delete=models.CASCADE, db_constraint=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, db_constraint=False)
     task = models.ForeignKey(Task, on_delete=models.CASCADE, db_constraint=False)
     added_at = models.DateTimeField(default=timezone.now)
 
@@ -326,7 +327,7 @@ class RelationOption(models.Model):
 class QuickTaskOperation(models.Model):
     id = models.UUIDField(primary_key=True)
     task = models.ForeignKey(Task, on_delete=models.CASCADE, db_constraint=False)
-    user = models.ForeignKey("autenticacion.User", on_delete=models.CASCADE, db_constraint=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, db_constraint=False)
     action = models.CharField(max_length=12)
     before = models.JSONField()
     revision = models.CharField(max_length=100)

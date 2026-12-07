@@ -69,7 +69,7 @@ class WorkerViewSet(viewsets.ModelViewSet):
         permission_classes=[IsAuthenticated],
     )
     def me_specialties(self, request):
-        return self._specialties_response(request.user.worker, request)
+        return self._specialties_response(request.user, request)
 
     @action(
         detail=False,
@@ -78,7 +78,7 @@ class WorkerViewSet(viewsets.ModelViewSet):
         permission_classes=[IsAuthenticated],
     )
     def me_specialty_detail(self, request, specialty_id=None):
-        return self._specialties_response(request.user.worker, request, specialty_id)
+        return self._specialties_response(request.user, request, specialty_id)
 
     @action(detail=True, methods=["get", "post", "delete"], url_path="specialties")
     def specialties(self, request, pk=None):
