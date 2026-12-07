@@ -53,6 +53,8 @@ from .services.task_detail import detail_context, subtask_page, relation_candida
 from .services.teams import team_options, project_team_options
 from .services.state_templates import preset_templates
 from .services.ordering import move_task
+from .dashboard_serializers import DashboardQuerySerializer, DashboardStatisticsSerializer
+from .services.dashboard import dashboard_statistics
 
 
 class ProjectApiView(APIView):
@@ -154,6 +156,15 @@ class ProjectMembersView(ProjectApiView):
     def post(self, request, project_id):
         return Response(add_project_participants(request.user, project_id, request.data))
 
+
+
+class DashboardStatisticsView(ProjectApiView):
+    @extend_schema(parameters=[DashboardQuerySerializer], responses=DashboardStatisticsSerializer,
+                   description="Indicadores actuales del alcance autorizado. El periodo filtra las altas, los fines reales y el cumplimiento.")
+    def get(self, request):
+        query = DashboardQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        return Response(DashboardStatisticsSerializer(dashboard_statistics(request.user, query.validated_data)).data)
 
 
 class ProjectChartsView(ProjectApiView):

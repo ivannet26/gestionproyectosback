@@ -84,14 +84,24 @@ def project_for_user(user, project_id, lock=False):
     return project
 
 
-def tasks_for_user(user, project):
-    tasks = Task.objects.filter(project=project, archived=False)
+def assigned_to(tasks, worker_id):
+    assignments = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=worker_id)
+    return tasks.annotate(is_additional_assignee=Exists(assignments)).filter(
+        Q(responsible_id=worker_id) | Q(is_additional_assignee=True)
+    )
+
+
+def visible_tasks(user, tasks):
+    tasks = tasks.filter(archived=False)
     if user.global_role == "ADMINISTRADOR":
         return tasks
-    assignments = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.worker_id)
-    return tasks.annotate(is_additional_assignee=Exists(assignments)).filter(
-        Q(responsible_id=user.worker_id) | Q(is_additional_assignee=True)
-    )
+    if user.global_role != "TRABAJADOR":
+        raise PermissionDenied("Cuenta no autorizada")
+    return assigned_to(tasks, user.worker_id)
+
+
+def tasks_for_user(user, project):
+    return visible_tasks(user, Task.objects.filter(project=project))
 
 
 def task_for_user(user, project, task_id, lock=False):
