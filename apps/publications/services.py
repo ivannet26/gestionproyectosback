@@ -358,7 +358,7 @@ def apply_publication(user, publication_id):
             .filter(pk=publication_id)
             .first()
         )
-        if publication is None:
+        if publication is None or publication.project.archived or publication.project.state_code in CLOSED_PROJECT_STATES:
             raise NotFound("Publicación no disponible")
         if publication.state != PublicationState.OPEN:
             raise ValidationError({"detail": "La convocatoria ya está cerrada."})

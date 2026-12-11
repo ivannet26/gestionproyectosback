@@ -21,6 +21,7 @@ from .serializers import (
     ProjectCreateSerializer,
     ProjectContributionSerializer,
     ProjectListQuerySerializer,
+    ProjectLifecycleSerializer,
     ProjectFavoriteSerializer,
     ProjectMetricsQuerySerializer,
     ProjectMetricsResponseSerializer,
@@ -42,6 +43,7 @@ from .services.charts import project_chart_data
 from .services.dependency_undo import issue_undo
 from .services.favorites import set_project_favorite
 from .services.listings import project_area_page, project_page
+from .services.lifecycle import set_project_lifecycle
 from .services.my_work import my_work_page, my_work_priorities, my_work_summary, my_work_upcoming
 from .services.presentation import task_snapshot, task_snapshots
 from .services.projects import add_project_participants, create_project, project_snapshot, set_project_contribution, set_project_member_role, worker_candidates
@@ -128,6 +130,17 @@ class ProjectListView(ProjectApiView):
 class ProjectDetailView(ProjectApiView):
     def get(self, request, project_id):
         return Response(project_snapshot(project_for_user(request.user, project_id), request.user, detailed=True))
+
+
+class ProjectLifecycleView(ProjectApiView):
+    permission_classes = [IsAdministrator]
+    serializer_class = ProjectLifecycleSerializer
+
+    def patch(self, request, project_id):
+        serializer = self.serializer_class(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        state = set_project_lifecycle(request.user, project_id, serializer.validated_data["lifecycle_state"])
+        return Response({"lifecycle_state": state})
 
 
 class ProjectMemberRoleView(ProjectApiView):

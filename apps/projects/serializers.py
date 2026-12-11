@@ -13,6 +13,10 @@ class ProjectContributionSerializer(StrictSerializer):
     worker_contribute = serializers.BooleanField(required=True)
 
 
+class ProjectLifecycleSerializer(StrictSerializer):
+    lifecycle_state = serializers.ChoiceField(choices=("available", "assigned", "concluded"))
+
+
 class ProjectFavoriteSerializer(StrictSerializer):
     is_favorite = serializers.BooleanField()
 

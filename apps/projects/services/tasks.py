@@ -9,15 +9,11 @@ from .access import project_for_user, require_admin, require_task_creation, requ
 from .audit import audit_actor, record_activity
 from .activity import activity_values, record_changes, record_state_change
 from .statuses import require_configured_state
+from .lifecycle import editable_project
 from .state_categories import definition_rules, state_rule
 from .assignees import primary_assignee, requested_assignees, save_assignees, validate_assignees
 from .dependency_undo import read_undo, restoring_legacy
 from .scheduling import SCHEDULE_FIELDS, calendar_candidate, execution_candidate, prepare_state_change, validate_family, validate_incident
-
-
-def editable_project(project):
-    if project.state_code in ("FINALIZADO", "CANCELADO"):
-        raise ValidationError({"detail": "El proyecto está cerrado"})
 
 
 def validate_dates(project, start_date, due_date, parent=None, task=None):
