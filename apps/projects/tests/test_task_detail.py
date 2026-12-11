@@ -8,7 +8,6 @@ from django.test.utils import CaptureQueriesContext
 from django.db import connection
 
 from apps.projects.models import ProjectMember, ProjectTaskStatus, Task, TaskActivity, TaskRelation
-from apps.projects.services.calendar import calendar_revision
 from . import test_projects as fixtures
 
 
@@ -124,7 +123,7 @@ class TaskDetailTests(unittest.TestCase):
         rows = self.request("get", root + "related-candidates/?kind=blocks&q=Segunda", user=self.admin).json()["items"]
         self.assertEqual([row["id"] for row in rows], [second.pk])
         self.assertEqual(self.request("get", f"{project.pk}/tasks/{child.pk}/related-candidates/?kind=blocks", user=self.admin).status_code, 200)
-        self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "SS"}, self.admin).status_code, 201)
+        self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "FS"}, self.admin).status_code, 201)
         self.assertEqual(self.request("get", root + "relations/", user=self.admin).json()["items"][0]["kind"], "blocks")
         self.assertEqual(self.request("get", f"{project.pk}/tasks/{second.pk}/relations/", user=self.admin).json()["items"][0]["kind"], "blocked_by")
         self.assertEqual(self.request("post", root + "dependencies/", {"predecessor_id": second.pk, "dependency_type": "FS"}, self.admin).status_code, 400)
@@ -170,7 +169,7 @@ class TaskDetailTests(unittest.TestCase):
         project = self.assigned_project(worker_edit=True)
         task = self.task(project, responsible_id=self.worker.worker_id)
         response = self.request("patch", f"{project.pk}/tasks/{task.pk}/", {
-            "expected_calendar_revision": str(calendar_revision(task)), "calendar_intent_id": str(uuid4()),
+            "expected_calendar_revision": str(task.calendar_revision), "calendar_intent_id": str(uuid4()),
             "responsible_ids": [], "labels": [{"name": "Cálculo QA", "kind": "technical"}],
             "start_date": str(self.today + timedelta(days=1)), "due_date": None, "priority": None,
         }, self.admin)
@@ -204,7 +203,7 @@ class TaskDetailTests(unittest.TestCase):
             self.assertIn(self.request("post", root + "relations/", {"name": "No persistir", "target_id": target}, self.admin).status_code, (400, 404))
         self.assertEqual(TaskActivity.objects.count(), count)
         self.assertFalse(TaskRelation.objects.exists())
-        self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "SS"}, self.admin).status_code, 201)
+        self.assertEqual(self.request("post", f"{project.pk}/tasks/{second.pk}/dependencies/", {"predecessor_id": first.pk, "dependency_type": "FS"}, self.admin).status_code, 201)
         self.assertFalse(self.request("get", root + "related-candidates/?kind=blocks", user=self.admin).json()["items"])
         self.assertFalse(self.request("get", root + "related-candidates/?kind=blocked_by", user=self.admin).json()["items"])
         for cursor in ("bad", "-1", "9223372036854775808"):

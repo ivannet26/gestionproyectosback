@@ -18,7 +18,7 @@ def favorites(user):
     project_rows = ProjectFavorite.objects.filter(user=user, project__in=projects).values_list(
         "added_at", "id", "project_id", "project__name"
     )
-    tasks = TaskFavorite.objects.filter(user=user, task__project__in=projects)
+    tasks = TaskFavorite.objects.filter(user=user, task__archived=False, task__project__in=projects)
     if user.global_role != "ADMINISTRADOR":
         additional = TaskAssignee.objects.filter(worker_id=user.pk).values("task_id")
         tasks = tasks.filter(Q(task__responsible_id=user.pk) | Q(task_id__in=additional))
@@ -56,7 +56,7 @@ def remove_links(project, task):
 def restore_links(project, before):
     endpoints = {edge[field] for edge in before["edges"] for field in ("predecessor_id", "successor_id")}
     endpoints.update(item[field] for item in before["relations"] for field in ("left_task_id", "right_task_id"))
-    if Task.objects.filter(pk__in=endpoints, project=project).count() != len(endpoints):
+    if Task.objects.filter(pk__in=endpoints, project=project, archived=False).count() != len(endpoints):
         raise ValidationError("Una tarea relacionada ya no está disponible.")
     graph = list(TaskDependency.objects.filter(project=project).values_list("predecessor_id", "successor_id"))
     for edge in before["edges"]:
@@ -88,15 +88,22 @@ def operate(user, project_id, task_id, key, action, revision):
             raise ValidationError("La tarea cambió. Vuelve a abrir el menú.")
         if action == "delete":
             require_admin(user)
-            raise ValidationError("La eliminación rápida no está disponible sin archivado de tareas.")
-        require_task_permission(user, project, task, "worker_edit")
-        if task.start_date is None:
-            raise ValidationError("La tarea ya está desprogramada.")
-        original = Task.objects.get(pk=task.pk)
-        before = {k: str(getattr(task, k)) if getattr(task, k) is not None else None for k in SCHEDULE_FIELDS}
-        task.start_date = task.due_date = None
-        validate_incident(task, previous=original)
-        fields = [*SCHEDULE_FIELDS]
+            if Task.objects.filter(parent=task, archived=False).exists():
+                raise ValidationError("Retira primero las subtareas activas.")
+            before = remove_links(project, task)
+            task.archived = True
+            fields = ["archived"]
+        else:
+            require_task_permission(user, project, task, "worker_edit")
+            if task.start_date is None:
+                raise ValidationError("La tarea ya está desprogramada.")
+            original = Task.objects.get(pk=task.pk)
+            before = {k: str(getattr(task, k)) if getattr(task, k) is not None else None for k in SCHEDULE_FIELDS}
+            task.start_date = task.due_date = task.start_time = task.due_time = None
+            task.calendar_precision = "day"
+            validate_incident(task, previous=original)
+            task.calendar_revision += 1
+            fields = [*SCHEDULE_FIELDS, "calendar_revision"]
         task.updated_at = timezone.now()
         task.save(update_fields=[*fields, "updated_at"])
         task.refresh_from_db()
@@ -135,17 +142,24 @@ def undo(user, project_id, task_id, key):
             return
         if task_revision(task) != op.revision:
             raise ValidationError("La tarea cambió después de la operación.")
+        if task.parent_id and Task.objects.filter(pk=task.parent_id, archived=True).exists():
+            raise ValidationError("La tarea padre ya no está disponible.")
         if op.action == "delete":
-            raise ValidationError("La eliminación rápida no está disponible sin archivado de tareas.")
-        original = Task.objects.get(pk=task.pk)
-        for field, value in op.before.items():
-            setattr(task, field, Task._meta.get_field(field).to_python(value))
-        validate_dates(project, task.start_date, task.due_date, task.parent, task)
-        validate_family(project, task)
-        validate_incident(task, previous=original)
-        fields = [*SCHEDULE_FIELDS]
+            task.archived = False
+            fields = ["archived"]
+        else:
+            original = Task.objects.get(pk=task.pk)
+            for field, value in op.before.items():
+                setattr(task, field, Task._meta.get_field(field).to_python(value))
+            validate_dates(project, task.start_date, task.due_date, task.parent, task)
+            validate_family(project, task)
+            validate_incident(task, previous=original)
+            task.calendar_revision += 1
+            fields = [*SCHEDULE_FIELDS, "calendar_revision"]
         task.updated_at = timezone.now()
         task.save(update_fields=[*fields, "updated_at"])
+        if op.action == "delete":
+            restore_links(project, op.before)
         record_activity(task, "undo_" + op.action)
         op.undone = True
         op.save(update_fields=["undone"])

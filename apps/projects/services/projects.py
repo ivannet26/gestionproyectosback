@@ -13,6 +13,7 @@ from apps.workers.services.access import eligible_workers
 from ..models import Project, ProjectFavorite, ProjectMember, ProjectRequirement, ProjectState, ProjectTaskStatus, ProjectType, ProjectTeam
 from .access import can_create_tasks, require_admin, supervises_project
 from .audit import audit_actor
+from .lifecycle import editable_project, lifecycle_fields
 from .statuses import status_configuration
 
 
@@ -43,6 +44,7 @@ def project_snapshot(project, user, detailed=False, *, areas=None, create_tasks=
         "end_date": project.end_date,
         "state_code": project.state_code,
         "available": project.available,
+        **lifecycle_fields(project, user),
         "has_associated_workers": has_associated_workers,
         "areas": project_areas(project) if areas is None else areas,
         "worker_edit": project.worker_edit,
@@ -117,6 +119,7 @@ def set_project_member_role(user, project_id, worker_id, role):
         project = Project.objects.select_for_update().filter(pk=project_id).first()
         if project is None:
             raise NotFound("Proyecto no disponible")
+        editable_project(project)
         member = (
             ProjectMember.objects.select_for_update()
             .filter(project=project, worker_id=worker_id, active=True)
@@ -223,6 +226,7 @@ def add_project_participants(user, project_id, data):
         project = Project.objects.select_for_update().filter(pk=project_id).first()
         if project is None:
             raise NotFound("Proyecto no disponible")
+        editable_project(project)
         area_id = project.area_id
         areas = active_area_ids([area_id])
         worker_ids = data.get("worker_ids", [])

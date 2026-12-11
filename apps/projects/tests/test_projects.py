@@ -38,7 +38,6 @@ from apps.projects.models import (
     ProjectTeam, TaskOrder, Tema,
 )
 from apps.projects.serializers import ProjectCreateSerializer
-from apps.projects.services.calendar import calendar_revision
 from apps.projects.services.projects import create_project
 from apps.projects.services.tasks import dependency_would_cycle
 from apps.workers.models import Worker, WorkerArea
@@ -60,6 +59,7 @@ class ProjectFlowTests(unittest.TestCase):
             Role,
             UserRole,
             AuthToken,
+            Tema,
             ProjectType,
             ProjectState,
             TaskState,
@@ -68,7 +68,6 @@ class ProjectFlowTests(unittest.TestCase):
             ProjectFavorite,
             ProjectMember,
             ProjectRequirement,
-            Tema,
             ProjectTaskStatus,
             TaskStateDefinition,
             TaskStatusTemplate,
@@ -211,6 +210,38 @@ class ProjectFlowTests(unittest.TestCase):
         ):
             with self.subTest(method=method, path=path):
                 self.assertEqual(self.request(method, path, data).status_code, 401)
+
+    def test_available_notice_is_scoped_by_area_until_a_participant_is_added(self):
+        project = self.project()
+        path = "?available=true&associated=false"
+        for user, visible in ((self.admin, True), (self.worker, True), (self.outsider, False)):
+            response = self.request("get", path, user=user)
+            self.assertEqual(response.status_code, 200)
+            ids = [item["id"] for item in response.json()["results"]]
+            self.assertEqual(project.pk in ids, visible)
+
+        added = self.request("post", f"{project.pk}/members/", {
+            "participant_source": "workers", "worker_ids": [self.worker.worker_id],
+        }, self.admin)
+        self.assertEqual(added.status_code, 200, added.content)
+        self.assertTrue(added.json()["has_associated_workers"])
+        self.assertEqual(self.request("get", path, user=self.worker).json()["results"], [])
+        associated = self.request("get", "?associated=true", user=self.worker).json()["results"]
+        self.assertEqual([item["id"] for item in associated], [project.pk])
+
+    def test_admin_can_change_project_contribution_after_creation(self):
+        project = self.assigned_project(worker_contribute=True)
+        path = f"{project.pk}/contribution/"
+        denied = self.request("put", path, {"worker_contribute": False}, self.worker)
+        self.assertEqual(denied.status_code, 403)
+        project.refresh_from_db()
+        self.assertTrue(project.worker_create and project.worker_state)
+        for enabled in (False, True):
+            response = self.request("put", path, {"worker_contribute": enabled}, self.admin)
+            self.assertEqual(response.status_code, 200, response.content)
+            project.refresh_from_db()
+            self.assertEqual((project.worker_create, project.worker_state), (enabled, enabled))
+            self.assertFalse(project.worker_edit)
 
     def test_available_creation_persists_areas_defaults_and_server_start_without_requirements(self):
         project = self.project()
@@ -637,6 +668,7 @@ class ProjectFlowTests(unittest.TestCase):
     def test_admin_can_create_unassigned_tasks_without_a_phase_or_project_membership(self):
         project = self.project()
         task = self.task(project, labels=[{"name": "Propia", "kind": "nontechnical"}])
+        self.assertIsNone(task.phase_id)
         self.assertIsNone(task.responsible_id)
         self.assertIsNotNone(task.created_at)
         self.assertEqual(TaskLabel.objects.get(task=task).name, "Propia")
@@ -666,17 +698,21 @@ class ProjectFlowTests(unittest.TestCase):
         project = self.project()
         for code in ("EN_CURSO", "BLOQUEADA"):
             with self.subTest(state=code):
-                response = self.request("post", f"{project.pk}/tasks/", self.task_payload(state_code=code), self.admin)
+                payload = self.task_payload(state_code=code)
+                if code == "BLOQUEADA":
+                    payload["reason"] = "Pendiente de aprobación"
+                response = self.request("post", f"{project.pk}/tasks/", payload, self.admin)
                 self.assertEqual(response.status_code, 201, response.content)
                 self.assertEqual(response.json()["state_code"], code)
                 self.assertIsNone(response.json()["responsible_id"])
-                self.assertEqual(response.json()["calendar_revision"], str(calendar_revision(Task.objects.get(pk=response.json()["id"]))))
+                self.assertEqual(response.json()["calendar_revision"], "1")
 
     def test_subtask_dates_and_parent_project_are_validated(self):
         project = self.assigned_project()
         parent = self.task(project, responsible_id=self.worker.worker_id)
         child = self.task(project, parent_id=parent.pk, responsible_id=self.worker.worker_id)
         self.assertEqual(child.parent_id, parent.pk)
+        self.assertIsNone(child.phase_id)
         other = self.project()
         self.assertEqual(
             self.request("post", f"{other.pk}/tasks/", self.task_payload(parent_id=parent.pk), self.admin).status_code,
@@ -842,6 +878,7 @@ class ProjectFlowTests(unittest.TestCase):
     def test_state_targets_keep_permissions_without_legacy_reason_responsible_or_dependency_rules(self):
         project = self.assigned_project(worker_state=True)
         task = self.task(project)
+        Task.objects.filter(pk=task.pk).update(reason="Motivo histórico")
         original = self.state_values(task)
         for target in ("EN_CURSO", "BLOQUEADA", "COMPLETADA", "CANCELADA", "PENDIENTE"):
             count = TaskActivity.objects.filter(task=task, field="state_code").count()
@@ -877,8 +914,8 @@ class ProjectFlowTests(unittest.TestCase):
 
     def state_values(self, task):
         return Task.objects.filter(pk=task.pk).values(
-            "project_id", "parent_id", "responsible_id", "name", "description",
-            "priority", "start_date", "due_date", "estimated_minutes",
+            "project_id", "parent_id", "phase_id", "responsible_id", "name", "description",
+            "priority", "start_date", "due_date", "estimated_minutes", "reason", "archived",
         ).get()
 
     def test_dependencies_allow_later_created_and_dated_predecessors_and_parent_tasks(self):
@@ -899,15 +936,18 @@ class ProjectFlowTests(unittest.TestCase):
         )
         self.assertFalse(TaskDependency.objects.exists())
 
-    def test_dependencies_reject_self_cross_project_duplicate_and_cycles(self):
+    def test_dependencies_allow_subtasks_and_reject_self_cross_project_duplicate_and_cycles(self):
         project = self.project()
         first = self.task(project)
         second = self.task(project)
         third = self.task(project)
+        child = self.task(project, parent_id=first.pk)
         foreign = self.task(self.project())
         for source, target, expected in (
             (first, first, 400),
             (foreign, first, 404),
+            (child, first, 201),
+            (first, child, 400),
         ):
             self.assertEqual(
                 self.request(
@@ -934,7 +974,7 @@ class ProjectFlowTests(unittest.TestCase):
             ).status_code,
             400,
         )
-        self.assertEqual(TaskDependency.objects.count(), 2)
+        self.assertEqual(TaskDependency.objects.count(), 3)
 
     def test_workers_never_manage_dependencies_even_with_both_flags(self):
         project = self.assigned_project(worker_edit=True, worker_state=True)

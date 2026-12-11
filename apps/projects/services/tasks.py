@@ -1,22 +1,19 @@
-from django.db import models, transaction
+from collections import defaultdict
+from django.db import connection, models, transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
-from ..models import ProjectRequirement, Task, TaskDependency, TaskLabel
+from ..models import ProjectRequirement, Task, TaskDependency, TaskLabel, TaskTransition
 from ..serializers import validate_labels
 from .access import project_for_user, require_admin, require_task_creation, require_task_permission, supervises_project, task_for_user
 from .audit import audit_actor, record_activity
 from .activity import activity_values, record_changes, record_state_change
 from .statuses import require_configured_state
+from .lifecycle import editable_project
 from .state_categories import definition_rules, state_rule
 from .assignees import primary_assignee, requested_assignees, save_assignees, validate_assignees
 from .dependency_undo import read_undo, restoring_legacy
-from .scheduling import SCHEDULE_FIELDS, calendar_candidate, validate_family, validate_incident
-
-
-def editable_project(project):
-    if project.state_code in ("FINALIZADO", "CANCELADO"):
-        raise ValidationError({"detail": "El proyecto está cerrado"})
+from .scheduling import SCHEDULE_FIELDS, calendar_candidate, execution_candidate, prepare_state_change, validate_family, validate_incident
 
 
 def validate_dates(project, start_date, due_date, parent=None, task=None):
@@ -34,11 +31,11 @@ def validate_dates(project, start_date, due_date, parent=None, task=None):
         raise ValidationError({"start_date": "La subtarea debe respetar el inicio de su tarea padre"})
     if parent and parent.due_date and (start_date > parent.due_date or due_date and due_date > parent.due_date):
         raise ValidationError({"due_date": "La subtarea debe quedar dentro del periodo de su tarea padre"})
-    if task and due_date and Task.objects.filter(parent=task).filter(
+    if task and due_date and Task.objects.filter(parent=task, archived=False).filter(
         models.Q(due_date__gt=due_date) | models.Q(start_date__gt=due_date)
     ).exists():
         raise ValidationError({"due_date": "La fecha dejaría subtareas fuera del periodo padre"})
-    if task and Task.objects.filter(parent=task, start_date__lt=start_date).exists():
+    if task and Task.objects.filter(parent=task, archived=False, start_date__lt=start_date).exists():
         raise ValidationError({"start_date": "El inicio dejaría subtareas fuera del periodo padre"})
 
 
@@ -88,9 +85,12 @@ def create_task(user, project_id, data):
                     {"state_code": "Crea la tarea pendiente y usa las transiciones autorizadas para cambiar su estado"}
                 )
         require_configured_state(project, data["state_code"])
+        reason = (data.get("reason") or "").strip()
+        if data["state_code"] in ("BLOQUEADA", "CANCELADA") and not reason:
+            raise ValidationError({"reason": "Indica un motivo para crear la tarea en este estado."})
         parent = None
         if data["parent_id"]:
-            parent = Task.objects.filter(project=project, pk=data["parent_id"]).first()
+            parent = Task.objects.filter(project=project, pk=data["parent_id"], archived=False).first()
             if parent is None or state_rule(project, parent.state_code) in ("COMPLETADA", "CANCELADA"):
                 raise ValidationError({"parent_id": "La tarea padre no está disponible en este proyecto"})
             require_task_permission(user, project, parent, "worker_create")
@@ -106,16 +106,24 @@ def create_task(user, project_id, data):
         validate_dates(project, start_date, data.get("due_date"), parent=parent)
         validate_assignees(project, assignee_ids, rule,
                            "responsible_ids" if "responsible_ids" in data else "responsible_id")
+        execution = execution_candidate(project, Task(state_code="PENDIENTE"), data["state_code"])
         task = Task.objects.create(
+            actual_started_at=execution.actual_started_at,
+            actual_finished_at=execution.actual_finished_at,
             project=project,
             parent=parent,
+            phase_id=parent.phase_id if parent else None,
             name=data["name"],
             description=data.get("description", "") or None,
             state_code=data["state_code"],
             priority=data.get("priority"),
             start_date=start_date,
             due_date=data.get("due_date"),
+            calendar_precision=schedule.calendar_precision if schedule else "day",
+            start_time=schedule.start_time if schedule else None,
+            due_time=schedule.due_time if schedule else None,
             responsible_id=primary_assignee(assignee_ids),
+            reason=reason or None,
             progress=100 if rule == "COMPLETADA" else 0,
         )
         validate_family(project, task)
@@ -133,45 +141,85 @@ def edit_task(user, project_id, task_id, data):
     with audit_actor(user), transaction.atomic():
         project = project_for_user(user, project_id, lock=True)
         task = task_for_user(user, project, task_id, lock=True)
+        task.project = project
         require_task_permission(user, project, task, "worker_edit")
         editable_project(project)
         if "responsible_id" in data or "responsible_ids" in data or "description" in data:
             require_admin(user)
-        from .calendar import begin_calendar_edit, finish_calendar_edit
+        from .calendar import CALENDAR_FIELDS, PRECONDITIONS, begin_calendar_edit, finish_calendar_edit
         intent, replayed = begin_calendar_edit(user, task, data)
         if replayed:
             return task
-        before = activity_values(task)
+        dates_only = intent is not None and data.keys() <= CALENDAR_FIELDS | PRECONDITIONS | {"reason"}
+        before = None if dates_only and connection.vendor == "mysql" else activity_values(task)
         estimate = data.get("estimated_minutes")
         if estimate is not None and (isinstance(estimate, bool) or not isinstance(estimate, int) or not 1 <= estimate <= 2147483647):
             raise ValidationError({"estimated_minutes": "Indica minutos enteros positivos o null"})
-        candidate = calendar_candidate(task, data)
-        parent = task.parent if task.parent_id else None
-        validate_dates(project, candidate.start_date, candidate.due_date, parent=parent, task=task)
-        if {"schedule", "start_date", "due_date"} & data.keys():
-            validate_family(project, candidate)
-            validate_incident(candidate, previous=task)
-        assignee_ids = requested_assignees(data, task)
-        validate_assignees(project, assignee_ids, state_rule(project, task.state_code),
-                           "responsible_ids" if "responsible_ids" in data else "responsible_id")
-        calendar_changed = any(getattr(candidate, key) != getattr(task, key) for key in SCHEDULE_FIELDS)
-        if intent and not calendar_changed and set(data) <= {"schedule", "start_date", "due_date", "expected_calendar_revision", "calendar_intent_id", "reason"}:
+        candidate = calendar_candidate(task, data) if intent else task
+        calendar_changes = [field for field in SCHEDULE_FIELDS if getattr(candidate, field) != getattr(task, field)]
+        if dates_only and not calendar_changes:
             finish_calendar_edit(task, intent)
             return task
-        task.responsible_id = primary_assignee(assignee_ids, task)
-        for field in ("name", "description", "priority", "start_date", "due_date", "estimated_minutes"):
+        if calendar_changes:
+            validate_dates(project, candidate.start_date, candidate.due_date)
+            validate_family(project, candidate)
+            validate_incident(candidate, previous=task)
+            from .calendar import CalendarConflict
+            if task.calendar_revision >= 9223372036854775807:
+                raise CalendarConflict("calendar_revision_exhausted", "La revisión de calendario requiere revisión operativa.")
+            task.calendar_revision += 1
+        assignee_ids = None
+        if {"responsible_id", "responsible_ids"} & data.keys():
+            assignee_ids = requested_assignees(data)
+            validate_assignees(project, assignee_ids, task.state_code,
+                               "responsible_ids" if "responsible_ids" in data else "responsible_id")
+            task.responsible_id = primary_assignee(assignee_ids, task)
+        for field in ("name", "description", "priority", "estimated_minutes"):
             if field in data:
                 setattr(task, field, data[field])
-        for field in SCHEDULE_FIELDS:
+        for field in calendar_changes:
             setattr(task, field, getattr(candidate, field))
         task.updated_at = timezone.now()
-        task.save()
-        save_assignees(task, assignee_ids)
+        task.save(update_fields=[*calendar_changes, "calendar_revision", "updated_at"] if dates_only else None)
+        if assignee_ids is not None:
+            save_assignees(task, assignee_ids)
         save_labels(task, data)
-        record_changes(task, before, activity_values(task))
+        if before is not None:
+            record_changes(task, before, activity_values(task))
         if intent:
+            task.refresh_from_db(fields=[*SCHEDULE_FIELDS, "calendar_revision", "updated_at"])
             finish_calendar_edit(task, intent)
     return task
+
+
+def has_supervision(user, project):
+    return supervises_project(user, project)
+
+
+def transition_context(user, project, definitions=None, rules=None, legacy=None, supervision=None, *, preview=False):
+    from .statuses import configured_states
+    rows = list(Task.objects.filter(project=project).values("id", "parent_id", "state_code", "archived", "responsible_id"))
+    tasks = {row["id"]: row for row in rows}
+    children, incoming, outgoing = defaultdict(list), defaultdict(list), defaultdict(list)
+    for row in rows:
+        children[row["parent_id"]].append(row)
+    for predecessor, successor in TaskDependency.objects.filter(project=project).values_list("predecessor_id", "successor_id"):
+        incoming[successor].append(predecessor)
+        outgoing[predecessor].append(successor)
+    blocked_deliverables = set()
+    if preview and connection.vendor == "mysql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT v.actividad_id FROM v_estado_entregable v JOIN actividad a ON a.id=v.actividad_id WHERE a.proyecto_id=%s AND v.obligatorio=1 AND v.estado_revision<>'APROBADO'", [project.pk])
+            blocked_deliverables = {row[0] for row in cursor.fetchall()}
+    return {
+        "tasks": tasks,
+        "children": children, "incoming": incoming, "outgoing": outgoing,
+        "states": {item["code"] for item in (definitions if definitions is not None else configured_states(project))},
+        "rules": rules if rules is not None else definition_rules(project),
+        "legacy": legacy if legacy is not None else {(item["source"], item["target"]): item for item in TaskTransition.objects.values("source", "target", "reason_required", "supervision_required")},
+        "supervision": has_supervision(user, project) if supervision is None else supervision,
+        "blocked_deliverables": blocked_deliverables, "preview": preview,
+    }
 
 
 def validate_transition(user, project, task, target, reason, context=None, *, direct=False):
@@ -183,17 +231,15 @@ def validate_transition(user, project, task, target, reason, context=None, *, di
 
 
 def apply_state_change(project, task, target, reason, nested=False, before=None, *, direct=False):
-    before = before or activity_values(task)
-    rules = definition_rules(project)
-    origin = rules.get(task.state_code, task.state_code)
-    destination = rules.get(target, target)
+    if before is None and connection.vendor != "mysql":
+        before = activity_values(task)
+    candidate = prepare_state_change(project, task, target)
+    task.actual_started_at = candidate.actual_started_at
+    task.actual_finished_at = candidate.actual_finished_at
     task.state_code = target
-    if destination == "COMPLETADA":
-        task.progress = 100
-    elif destination in ("PENDIENTE", "CANCELADA") or origin in ("COMPLETADA", "CANCELADA"):
-        task.progress = 0
+    task.progress = candidate.progress
     task.updated_at = timezone.now()
-    task.save(update_fields=["state_code", "progress", "updated_at"])
+    task.save(update_fields=["state_code", "progress", "updated_at", "actual_started_at", "actual_finished_at"])
     record_state_change(task, before)
 
 
@@ -246,13 +292,12 @@ def manage_dependency(user, project_id, task_id, predecessor_id, remove=False, d
             from .calendar import CalendarConflict
             if dependency_type not in ("FS", "SS", "FF", "SF") and not (undo_token and dependency_type is None):
                 raise ValidationError({"dependency_type": "Selecciona un tipo explícito: FS, SS, FF o SF."})
-            existing = queryset.first()
             if replace:
-                if existing is None:
+                if previous_edge is None:
                     raise NotFound("Dependencia no disponible")
-                if existing.dependency_type != expected_type:
+                if previous_type != expected_type:
                     raise CalendarConflict("dependency_revision_conflict", "El tipo de dependencia cambió; consulta la relación antes de convertirla.")
-            elif existing is not None:
+            elif previous_edge is not None:
                 raise ValidationError({"detail": "La dependencia ya existe; conviértela explícitamente para cambiar su tipo."})
             edges = TaskDependency.objects.filter(project=project).values_list("predecessor_id", "successor_id")
             if dependency_would_cycle(edges, predecessor.pk, successor.pk):

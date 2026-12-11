@@ -7,7 +7,6 @@ from unittest.mock import patch
 from django.apps import apps
 from django.db import DatabaseError, connection
 
-from apps.projects.models import Task
 from . import test_quick_tasks as cases
 from . import test_state_templates_mysql as fixtures
 
@@ -48,6 +47,7 @@ class QuickTasksMySQLTests(unittest.TestCase):
         self.fixture = self
 
     tearDown = fixtures.StateTemplatesMySQLTests.tearDown
+    edit_calendar = cases.QuickTaskTests.edit_calendar
     test_name_only = cases.QuickTaskTests.test_only_name_and_context_preserve_real_empty_values
     test_combinations = cases.QuickTaskTests.test_all_optional_combinations_use_the_same_endpoint
     test_patch_nulls = cases.QuickTaskTests.test_partial_omission_preserves_and_explicit_null_clears

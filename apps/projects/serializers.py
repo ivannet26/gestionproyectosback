@@ -9,6 +9,14 @@ from apps.pagination import ListQuerySerializer
 from .services.state_categories import CATEGORIES
 
 
+class ProjectContributionSerializer(StrictSerializer):
+    worker_contribute = serializers.BooleanField(required=True)
+
+
+class ProjectLifecycleSerializer(StrictSerializer):
+    lifecycle_state = serializers.ChoiceField(choices=("available", "assigned", "concluded"))
+
+
 class ProjectFavoriteSerializer(StrictSerializer):
     is_favorite = serializers.BooleanField()
 
@@ -98,7 +106,7 @@ class ProjectMemberRoleSerializer(StrictSerializer):
 
 
 class TaskScheduleSerializer(StrictSerializer):
-    precision = serializers.ChoiceField(choices=("day",))
+    precision = serializers.ChoiceField(choices=("day", "hour"))
     start = serializers.CharField(max_length=40)
     end = serializers.CharField(max_length=40, allow_null=True)
     timezone = serializers.ChoiceField(choices=("America/Lima",), default="America/Lima")
@@ -125,7 +133,6 @@ class TaskCreateSerializer(StrictSerializer):
     labels = LabelSerializer(many=True, required=False, default=list, max_length=50)
     specialty_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, max_length=50)
     retained_label_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, max_length=50)
-
     def validate(self, attrs):
         if "schedule" in attrs and {"start_date", "due_date"} & attrs.keys():
             raise serializers.ValidationError({"schedule": "Usa una sola representación de calendario por solicitud."})
@@ -258,6 +265,7 @@ class ProjectTaskStatusSerializer(StrictSerializer):
     name = serializers.CharField(max_length=70)
     category = serializers.ChoiceField(choices=("not_started", "active", "done", "closed"), required=False)
     tema_id = serializers.IntegerField(min_value=1, required=False)
+    tema = serializers.DictField(read_only=True)
 
 
 class StateReassignmentSerializer(StrictSerializer):
@@ -431,6 +439,7 @@ class MyWorkItemSerializer(StrictSerializer):
     progress = serializers.FloatField()
     responsible_id = serializers.IntegerField(allow_null=True)
     responsible_name = serializers.CharField(max_length=225, allow_null=True, allow_blank=True)
+    created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
 
 
@@ -460,6 +469,7 @@ class MyWorkSummaryResponseSerializer(StrictSerializer):
 
 
 class MyWorkTasksQuerySerializer(ListQuerySerializer):
+    primary_priorities = serializers.BooleanField(required=False)
     project_id = serializers.IntegerField(min_value=1, required=False)
     priority = serializers.IntegerField(min_value=1, max_value=4, required=False)
     state_category = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")

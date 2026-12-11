@@ -1,10 +1,13 @@
 from django.urls import path
 
 from .views import (
+    DashboardStatisticsView,
     ProjectAreasView,
     ProjectCatalogView,
     ProjectChartsView,
     ProjectDetailView,
+    ProjectLifecycleView,
+    ProjectContributionView,
     ProjectFavoriteView,
     ProjectListView,
     ProjectMemberRoleView,
@@ -29,6 +32,7 @@ from .views import (
 from .quick_views import FavoritesView, TaskFavoriteView, TaskOperationView, TaskUndoView, RelationOptionsView
 
 urlpatterns = [
+    path("dashboard/statistics/", DashboardStatisticsView.as_view()),
     path("favorites/", FavoritesView.as_view()),
     path("<int:project_id>/tasks/<int:task_id>/favorite/", TaskFavoriteView.as_view()),
     path("<int:project_id>/tasks/<int:task_id>/relation-options/", RelationOptionsView.as_view()),
@@ -41,7 +45,9 @@ urlpatterns = [
     path("teams/", ProjectTeamsView.as_view()),
     path("<int:project_id>/charts/", ProjectChartsView.as_view()),
     path("<int:project_id>/", ProjectDetailView.as_view()),
+    path("<int:project_id>/lifecycle/", ProjectLifecycleView.as_view()),
     path("<int:project_id>/favorite/", ProjectFavoriteView.as_view()),
+    path("<int:project_id>/contribution/", ProjectContributionView.as_view()),
     path("<int:project_id>/members/", ProjectMembersView.as_view()),
     path("<int:project_id>/members/<int:worker_id>/role/", ProjectMemberRoleView.as_view()),
     path("<int:project_id>/task-states/", ProjectTaskStatesView.as_view()),

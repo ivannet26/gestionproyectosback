@@ -6,8 +6,8 @@ from uuid import uuid4
 
 from django.db import DatabaseError, connection
 
-from apps.projects.models import TaskOrder
-from apps.projects.services.calendar import calendar_revision
+from apps.projects.models import Task, TaskOrder
+from apps.projects.services.audit import audit_actor
 
 
 def prepare(fixture, credentials):
@@ -25,7 +25,7 @@ def prepare(fixture, credentials):
         result = fixture.request("patch", f"{project.pk}/tasks/{row.pk}/",
                                  {"start_date": str(fixture.today + timedelta(days=start)),
                                   "due_date": str(fixture.today + timedelta(days=end)) if end is not None else None,
-                                  "expected_calendar_revision": str(calendar_revision(row)), "calendar_intent_id": str(uuid4())}, fixture.admin)
+                                  "expected_calendar_revision": str(row.calendar_revision), "calendar_intent_id": str(uuid4())}, fixture.admin)
         if result.status_code != 200:
             raise RuntimeError(result.content)
         row.refresh_from_db()
@@ -47,6 +47,8 @@ def prepare(fixture, credentials):
     fourth = task("Cuarta tarea", -24, None, "COMPLETADA")
     review = task("Tarea de prueba", -3, 0, "EN_REVISION")
     last = task("Actualización de vista de Publicaciones", -10, 14, "EN_CURSO")
+    with audit_actor(fixture.admin):
+        Task.objects.filter(project=project).update(actual_started_at=None, actual_finished_at=None)
     for index, row in enumerate([fifth, second, purple, activity, hello, child, green, third, sixth, pending, fourth, review, last]):
         TaskOrder.objects.update_or_create(task=row, defaults={"position": index * 100})
     failures = []
@@ -67,7 +69,7 @@ def prepare(fixture, credentials):
         hello.refresh_from_db()
         result = fixture.request("patch", f"{project.pk}/tasks/{hello.pk}/",
                                  {"start_date": str(fixture.today - timedelta(days=25)), "due_date": str(fixture.today),
-                                  "expected_calendar_revision": str(calendar_revision(hello)), "calendar_intent_id": str(uuid4())}, fixture.admin)
+                                  "expected_calendar_revision": str(hello.calendar_revision), "calendar_intent_id": str(uuid4())}, fixture.admin)
         baseline["Hola"] = {"status": result.status_code, "body": result.json()}
     baseline["sql_errors"] = failures
     Path(os.environ["GM_BROWSER_REPORT_DIR"], "regression-baseline.json").write_text(json.dumps(baseline), encoding="utf-8")

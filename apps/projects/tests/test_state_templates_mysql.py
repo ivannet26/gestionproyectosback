@@ -59,7 +59,6 @@ class StateTemplatesMySQLTests(unittest.TestCase):
                 editor.create_model(historical if historical._meta.managed else apps.get_model(label))
         MigrationRecorder(connection).ensure_schema()
         with connection.cursor() as cursor:
-            cursor.execute("ALTER TABLE actividad ADD COLUMN fase_id BIGINT UNSIGNED NULL, ADD COLUMN motivo_cambio VARCHAR(500) NULL, ADD COLUMN archivada BOOLEAN NOT NULL DEFAULT 0")
             cursor.execute("ALTER TABLE actividad ADD CONSTRAINT test_actividad_estado_fk FOREIGN KEY(estado_codigo) REFERENCES estado_actividad(codigo)")
             cursor.execute("CREATE TABLE test_entregable (actividad_id BIGINT NOT NULL, obligatorio BOOLEAN NOT NULL, estado_revision VARCHAR(30) NOT NULL)")
             cursor.execute("CREATE SQL SECURITY INVOKER VIEW v_estado_entregable AS SELECT * FROM test_entregable")
@@ -151,6 +150,7 @@ class StateTemplatesMySQLTests(unittest.TestCase):
             cursor.execute("UPDATE test_entregable SET estado_revision='APROBADO'")
         self.call(self.admin, project, task, states[2]["code"])
         self.assertEqual(task.progress, 100)
+        self.assertFalse(task.archived)
 
     def test_inner_sql_does_not_commit_outer_transaction(self):
         project = self.assigned_project()

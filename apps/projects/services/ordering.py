@@ -60,6 +60,8 @@ def hierarchy_parent(user, project, task, parent_id):
         raise ValidationError({"parent_id": "Solo se permite trasladar la rama a otra tarea raíz"})
     if state_rule(project, parent.state_code) in ("COMPLETADA", "CANCELADA"):
         raise ValidationError({"parent_id": "La tarea padre está cerrada"})
+    if parent.phase_id != task.phase_id:
+        raise ValidationError({"parent_id": "El padre debe pertenecer a la misma fase"})
     validate_dates(project, task.start_date, task.due_date, parent=parent, task=task)
 
 
@@ -87,7 +89,7 @@ def move_task(user, project_id, task_id, data):
         elif not hierarchical and destination not in {item["code"] for item in configured_states(project)}:
             raise ValidationError({"state_code": "El estado no está habilitado"})
         ensure_positions(project)
-        siblings_query = Task.objects.filter(project=project, parent_id=parent_id).exclude(pk=task.pk)
+        siblings_query = Task.objects.filter(project=project, parent_id=parent_id, archived=False).exclude(pk=task.pk)
         if not hierarchical:
             siblings_query = siblings_query.filter(state_code=destination)
         siblings = list(siblings_query.select_related("manual_order").order_by("manual_order__position", "id"))

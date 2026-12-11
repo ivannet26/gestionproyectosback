@@ -39,16 +39,17 @@ class TemplateApplicationTests(unittest.TestCase):
 
     def values(self, project):
         return {row.pop("id"): row for row in Task.objects.filter(project=project).values(
-            "id", "parent_id", "responsible_id", "name", "description", "priority", "start_date", "due_date", "estimated_minutes",
+            "id", "parent_id", "archived", "responsible_id", "name", "description", "priority", "start_date", "due_date", "estimated_minutes", "progress", "reason",
         )}
 
-    def test_positional_mapping_many_to_one_children_and_attributes(self):
+    def test_positional_mapping_many_to_one_archived_children_and_attributes(self):
         project = self.assigned_project()
         old = self.install_flow(project, self.flow())
         tasks = [self.task(project, state_code=state["code"]) for state in old]
         child = self.task(project, parent_id=tasks[1].pk, state_code=old[3]["code"])
-        extra = self.task(project, state_code=old[3]["code"])
-        Task.objects.filter(project=project).update(estimated_minutes=95)
+        archived = self.task(project, state_code=old[3]["code"])
+        Task.objects.filter(pk=archived.pk).update(archived=True)
+        Task.objects.filter(project=project).update(progress=37, reason="Dato histórico", estimated_minutes=95)
         TaskLabel.objects.create(task=child, name="Conservar", kind="technical")
         before, positions = self.values(project), dict(TaskOrder.objects.values_list("task_id", "position"))
         count = TaskActivity.objects.count()
@@ -59,7 +60,7 @@ class TemplateApplicationTests(unittest.TestCase):
         for task, target in zip(tasks[1:4], (active[0], active[1], active[1])):
             task.refresh_from_db()
             self.assertEqual(task.state_code, target["code"])
-        for task in (child, extra):
+        for task in (child, archived):
             task.refresh_from_db()
             self.assertEqual(task.state_code, active[-1]["code"])
         self.assertEqual(self.values(project), before)
@@ -70,7 +71,7 @@ class TemplateApplicationTests(unittest.TestCase):
         latest = list(events)[-(len(tasks) + 2):]
         self.assertEqual(len({event.operation_id for event in latest}), 1)
         self.assertTrue(all(event.actor_id == self.admin.pk and event.old_value["category"] == event.new_value["category"] for event in latest))
-        self.assertIn(extra.pk, [task["id"] for task in response.json()["tasks"]])
+        self.assertNotIn(archived.pk, [task["id"] for task in response.json()["tasks"]])
         snapshots = {task["id"]: task for task in response.json()["tasks"]}
         self.assertEqual(snapshots[child.pk]["state_code"], child.state_code)
 

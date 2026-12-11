@@ -2,7 +2,6 @@ from collections import defaultdict
 
 from django.utils import timezone
 
-from ..models import Task
 from .access import project_for_user, tasks_for_user
 from .statuses import configured_states, CATEGORY_NAMES
 
@@ -109,9 +108,10 @@ def project_chart_data(user, project_id, view="all"):
     completed_by_date = defaultdict(int)
     for task in tasks:
         if task.created_at is not None:
-            created_by_date[task.created_at.date()] += 1
-        if _state_category(state_map, task.state_code) in ("done", "closed") and task.updated_at is not None:
-            completed_by_date[task.updated_at.date()] += 1
+            created_by_date[timezone.localdate(task.created_at)] += 1
+        if (task.state_code != "CANCELADA" and _state_category(state_map, task.state_code) in ("done", "closed")
+                and task.actual_finished_at is not None):
+            completed_by_date[timezone.localdate(task.actual_finished_at)] += 1
     timeline_dates = sorted(set(created_by_date) | set(completed_by_date))
     created_cumulative = []
     completed_cumulative = []

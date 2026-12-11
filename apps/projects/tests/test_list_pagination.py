@@ -70,15 +70,16 @@ class ListPaginationTests(unittest.TestCase):
         for role in ("worker", "outsider", None):
             self.assertEqual(self.get("auth/admin/accounts/", role=role).status_code, 403 if role else 401)
 
-    def test_recoveries_reach_after_50_with_tied_timestamps_and_only_pending(self):
+    def test_recoveries_reach_after_50_with_tied_timestamps_and_include_resolved(self):
         rows, final, _ = self.pages("auth/admin/recovery-requests/")
         ids = [row["id"] for row in rows]
-        self.assertEqual(len(ids), 70)
+        self.assertEqual(len(ids), 71)
         self.assertEqual(ids, sorted(ids))
-        self.assertEqual(len(set(ids)), 70)
+        self.assertEqual(len(set(ids)), 71)
         self.assertIn(self.context["last_recovery"], ids)
-        self.assertNotIn(self.context["resolved_recovery"], ids)
-        self.assertEqual(final["total"], 70)
+        self.assertIn(self.context["resolved_recovery"], ids)
+        self.assertEqual(sum(row["resolved_at"] is None for row in rows), 70)
+        self.assertEqual(final["total"], 71)
         self.assertEqual(self.get("auth/admin/recovery-requests/", role="worker").status_code, 403)
 
     def test_search_filters_apply_before_paging(self):
@@ -134,19 +135,22 @@ class ListPaginationTests(unittest.TestCase):
         previous = self.get("projects/", {"cursor": first["cursor"]}).json()
         self.assertNotIn(newer.pk, [row["id"] for row in previous["results"]])
 
-    def test_empty_last_page_after_resolution_remains_valid(self):
+    def test_cursor_remains_valid_after_resolution(self):
         first = self.get("auth/admin/recovery-requests/").json()
         RecoveryRequest.objects.exclude(pk__in=[row["id"] for row in first["results"]]).update(resolved_at=timezone.now())
         page = self.get("auth/admin/recovery-requests/", {"cursor": first["next_cursor"]}).json()
-        self.assertEqual(page["results"], [])
-        self.assertEqual(page["total"], 25)
-        self.assertIsNone(page["next_cursor"])
+        self.assertEqual(len(page["results"]), 25)
+        self.assertTrue(all(row["resolved_at"] for row in page["results"]))
+        self.assertEqual(page["total"], first["total"])
+        self.assertIsNotNone(page["next_cursor"])
 
     def test_mutations_refresh_the_correct_filtered_collection(self):
         with patch("apps.authentication.views.send_link", return_value="qa-message"):
             response = self.post("auth/admin/recovery-requests/" + str(self.context["last_recovery"]) + "/issue/", {})
         self.assertEqual(response.status_code, 200, response.content)
-        self.assertEqual(self.get("auth/admin/recovery-requests/", {"search": "QA075"}).json()["results"], [])
+        rows = self.get("auth/admin/recovery-requests/", {"search": "QA075"}).json()["results"]
+        self.assertEqual([row["id"] for row in rows], [self.context["last_recovery"]])
+        self.assertIsNotNone(rows[0]["resolved_at"])
         payload = self.fixture.project_payload(name="Alta paginada QA")
         response = self.post("projects/", payload)
         self.assertEqual(response.status_code, 201, response.content)
