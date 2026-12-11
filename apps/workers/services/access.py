@@ -19,11 +19,11 @@ def eligible_workers_in_outer_project_area():
 
 def _eligible_workers(secondary_area, primary_area):
     relationships = WorkerArea.objects.filter(worker_id=OuterRef("pk"))
-    workers = (
+    return (
         Worker.objects.filter(active=True, rol__in=FINAL_ROLES)
         .annotate(
             has_areas=Exists(relationships),
-            matches_area=Exists(relationships.filter(area_id__in=areas)),
+            matches_area=Exists(relationships.filter(secondary_area)),
         )
-        .filter(Q(all_areas=True) | Q(matches_area=True) | Q(has_areas=False, area_id__in=areas))
+        .filter(Q(all_areas=True) | Q(matches_area=True) | (Q(has_areas=False) & primary_area))
     )

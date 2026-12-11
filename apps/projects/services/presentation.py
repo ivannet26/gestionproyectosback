@@ -141,7 +141,6 @@ def task_snapshot_from_context(
         "due_date": task.due_date,
         "calendar_revision": str(task.calendar_revision),
         "schedule": schedule_value(task),
-        "execution": {"started_at": task.actual_started_at, "finished_at": task.actual_finished_at, "historical_unknown": task.actual_started_at is None and metadata.get("category") != "not_started" and task.state_code not in ("PENDIENTE", "BLOQUEADA", "CANCELADA")},
         "estimated_minutes": task.estimated_minutes,
         "responsible_id": task.responsible_id,
         "responsible_name": f"{task.responsible.first_names} {task.responsible.last_names}"

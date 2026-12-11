@@ -33,7 +33,7 @@ def assigned_tasks(user):
 
 
 def detailed(tasks):
-    return tasks.select_related("project", "responsible").defer("description", "reason")
+    return tasks.select_related("project", "responsible").defer("description")
 
 
 def state_index(project_ids):

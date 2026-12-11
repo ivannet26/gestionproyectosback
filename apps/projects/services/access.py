@@ -92,13 +92,16 @@ def assigned_to(tasks, worker_id):
 
 
 def visible_tasks(user, tasks):
-    tasks = tasks.filter(archived=False)
     if user.global_role == "ADMINISTRADOR":
         return tasks
     assignments = TaskAssignee.objects.filter(task_id=OuterRef("pk"), worker_id=user.pk)
     return tasks.annotate(is_additional_assignee=Exists(assignments)).filter(
         Q(responsible_id=user.pk) | Q(is_additional_assignee=True)
     )
+
+
+def tasks_for_user(user, project):
+    return visible_tasks(user, Task.objects.filter(project=project))
 
 
 def task_for_user(user, project, task_id, lock=False):

@@ -110,8 +110,8 @@ def project_chart_data(user, project_id, view="all"):
         if task.created_at is not None:
             created_by_date[timezone.localdate(task.created_at)] += 1
         if (task.state_code != "CANCELADA" and _state_category(state_map, task.state_code) in ("done", "closed")
-                and task.actual_finished_at is not None):
-            completed_by_date[timezone.localdate(task.actual_finished_at)] += 1
+                and task.updated_at is not None):
+            completed_by_date[timezone.localdate(task.updated_at)] += 1
     timeline_dates = sorted(set(created_by_date) | set(completed_by_date))
     created_cumulative = []
     completed_cumulative = []

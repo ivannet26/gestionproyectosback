@@ -106,7 +106,7 @@ class ProjectMemberRoleSerializer(StrictSerializer):
 
 
 class TaskScheduleSerializer(StrictSerializer):
-    precision = serializers.ChoiceField(choices=("day", "hour"))
+    precision = serializers.ChoiceField(choices=("day",))
     start = serializers.CharField(max_length=40)
     end = serializers.CharField(max_length=40, allow_null=True)
     timezone = serializers.ChoiceField(choices=("America/Lima",), default="America/Lima")

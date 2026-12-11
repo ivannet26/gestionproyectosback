@@ -178,7 +178,6 @@ def reassign_tasks(project, previous, states, mapping):
                 candidate = prepare_state_change(project, task, target, rules)
                 Task.objects.filter(pk=task.pk).update(
                     state_code=target, updated_at=timezone.now(), progress=candidate.progress,
-                    actual_started_at=candidate.actual_started_at, actual_finished_at=candidate.actual_finished_at,
                 )
         for task_id in ids:
             record_activity(Task(pk=task_id, project_id=project.pk), "changed", field="state_code", old=old[source], new=current[target])

@@ -9,7 +9,7 @@ from .views import ProjectApiView
 
 
 class OperationInput(serializers.Serializer):
-    action = serializers.ChoiceField(choices=("delete", "unschedule"))
+    action = serializers.ChoiceField(choices=("unschedule",))
     key = serializers.UUIDField()
     revision = serializers.CharField(max_length=100)
 

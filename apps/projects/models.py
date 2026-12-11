@@ -117,7 +117,6 @@ class ProjectTeam(models.Model):
 class Task(models.Model):
     id = models.BigAutoField(primary_key=True)
     project = models.ForeignKey(Project, on_delete=models.DO_NOTHING, db_column="proyecto_id")
-    phase_id = models.PositiveBigIntegerField(null=True, db_column="fase_id")
     parent = models.ForeignKey("self", null=True, on_delete=models.DO_NOTHING, db_column="padre_id")
     name = models.CharField(max_length=180, db_column="nombre")
     description = models.TextField(null=True, blank=True, db_column="descripcion")
@@ -126,24 +125,22 @@ class Task(models.Model):
     priority = models.PositiveSmallIntegerField(null=True, default=3, db_column="prioridad")
     start_date = models.DateField(null=True, db_column="fecha_inicio")
     due_date = models.DateField(null=True, db_column="fecha_fin")
-    calendar_revision = models.PositiveBigIntegerField(default=1, db_column="calendario_revision")
-    calendar_precision = models.CharField(max_length=4, default="day", null=True, db_column="precision_calendario")
-    start_time = models.TimeField(null=True, db_column="hora_inicio_planificada")
-    due_time = models.TimeField(null=True, db_column="hora_fin_planificada")
-    actual_started_at = models.DateTimeField(null=True, db_column="inicio_real_en")
-    actual_finished_at = models.DateTimeField(null=True, db_column="fin_real_en")
     estimated_minutes = models.PositiveIntegerField(null=True, blank=True, db_column="duracion_estimada_minutos")
     progress = models.DecimalField(max_digits=5, decimal_places=2, default=0, db_column="avance")
-    reason = models.CharField(max_length=500, null=True, db_column="motivo_cambio")
-    archived = models.BooleanField(default=False, db_column="archivada")
     created_at = models.DateTimeField(default=timezone.now, db_column="creado_en")
     updated_at = models.DateTimeField(default=timezone.now, db_column="actualizado_en")
 
     @property
+    def calendar_revision(self):
+        # The schema has no revision column: the update timestamp is the revision.
+        # Second precision (MySQL rounds the fractional part), so two saves in the
+        # same second share a revision.
+        return int(self.updated_at.timestamp() + 0.5) * 1_000_000
+
+    @property
     def quick_revision(self):
-        # Legacy installations can store updated_at at second precision.
-        values = [self.updated_at.isoformat(), self.calendar_revision, self.name, self.description,
-                  self.state_code, self.priority, self.responsible_id, self.estimated_minutes, self.archived]
+        values = [self.updated_at.isoformat(), self.name, self.description,
+                  self.state_code, self.priority, self.responsible_id, self.estimated_minutes]
         return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
     class Meta:

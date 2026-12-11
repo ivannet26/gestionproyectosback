@@ -188,6 +188,19 @@ def create_project(user, data):
     return project
 
 
+def set_project_contribution(user, project_id, enabled):
+    from .access import project_for_user
+
+    require_admin(user)
+    with audit_actor(user), transaction.atomic():
+        project = project_for_user(user, project_id, lock=True)
+        editable_project(project)
+        project.worker_create = project.worker_state = enabled
+        project.updated_at = timezone.now()
+        project.save(update_fields=["worker_create", "worker_state", "updated_at"])
+    return project
+
+
 def update_project(user, project_id, data):
     require_admin(user)
     with audit_actor(user), transaction.atomic():

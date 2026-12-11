@@ -2,12 +2,11 @@ from collections import Counter
 from datetime import datetime, time, timedelta
 
 from django.db import DatabaseError
-from django.db.models import Case, Count, Exists, F, FilteredRelation, OuterRef, Q, Subquery, Sum, When, Window
-from django.db.models.fields.json import KT
-from django.db.models.functions import TruncDate, TruncTime
+from django.db.models import Count, Exists, F, FilteredRelation, OuterRef, Q, Subquery, Sum, Window
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 
-from ..models import ProjectTaskStatus, Task, TaskActivity, TaskAssignee, TaskDependency, TaskState
+from ..models import ProjectTaskStatus, Task, TaskAssignee, TaskDependency, TaskState
 from .access import assigned_to, visible_projects, visible_tasks
 from .scheduling import CALENDAR_ZONE
 from .statuses import STANDARD_NAMES
@@ -15,6 +14,10 @@ from .statuses import STANDARD_NAMES
 
 def ratio(numerator, denominator):
     return round(float(numerator) / denominator, 2) if denominator else None
+
+
+def finished_state_codes():
+    return TaskState.objects.filter(terminal=True).exclude(code="CANCELADA").values("code")
 
 
 def portfolio(projects, tasks):
@@ -77,43 +80,22 @@ def workload(tasks):
 
 
 def attention_list(tasks):
-    hour = Case(When(calendar_precision="hour", due_time__gt=time.min, then=F("due_time")))
     rows = list(tasks.annotate(total=Window(Count("id"))).order_by(
-        F("due_date").asc(nulls_last=True), hour.asc(nulls_last=True), "id"
-    ).values("id", "name", "project_id", "due_date", "due_time", "calendar_precision", "total")[:10])
+        F("due_date").asc(nulls_last=True), "id"
+    ).values("id", "name", "project_id", "due_date", "total")[:10])
     total = rows[0]["total"] if rows else 0
     for row in rows:
         del row["total"]
     return {"total": total, "items": rows}
 
 
-def historical_completions(tasks, lower, upper):
-    successful = TaskState.objects.filter(terminal=True).exclude(code="CANCELADA").values("code")
-    events = TaskActivity.objects.filter(
-        task_id__in=tasks.values("pk"), field="state_code", action="changed",
-        created_at__gte=lower, created_at__lt=upper,
-    ).alias(source=KT("old_value__code"), target=KT("new_value__code")).filter(
-        target__in=successful, source__isnull=False,
-    ).exclude(source__in=successful)
-    events = events.annotate(day=TruncDate("created_at", tzinfo=CALENDAR_ZONE)).filter(
-        Q(task__actual_finished_at=None)
-        | Q(day__lt=TruncDate("task__actual_finished_at", tzinfo=CALENDAR_ZONE))
-    )
-    return dict(events.values_list("day").annotate(count=Count("task_id", distinct=True)))
-
-
 def operational(tasks, permitted, now):
     today = now.date()
-    overdue = Q(due_date__lt=today) | Q(due_date=today, calendar_precision="hour",
-                                        due_time__gt=time.min, due_time__lt=now.time())
+    overdue = Q(due_date__lt=today)
     edges = TaskDependency.objects.filter(
         successor_id=OuterRef("pk"), project_id=OuterRef("project_id"),
         predecessor_id__in=permitted.values("pk"),
-    ).filter(
-        Q(dependency_type__in=("FS", "FF"), predecessor__actual_finished_at__isnull=True)
-        | Q(dependency_type__in=("SS", "SF"), predecessor__actual_started_at__isnull=True)
-    ).filter(Q(dependency_type__in=("FS", "SS"), successor__actual_started_at__isnull=True)
-             | Q(dependency_type__in=("FF", "SF"), successor__actual_finished_at__isnull=True))
+    ).exclude(predecessor__state_code__in=finished_state_codes())
     summary = tasks.aggregate(pending_tasks=Count("id"), overdue_tasks=Count("id", filter=overdue),
                               blocked_tasks=Count("id", filter=Q(state_code="BLOQUEADA")))
     assigned = TaskAssignee.objects.filter(task_id=OuterRef("pk"))
@@ -130,25 +112,19 @@ def history(tasks, completed, start, end):
     upper = datetime.combine(end + timedelta(days=1), time.min, CALENDAR_ZONE)
     created = dict(tasks.filter(created_at__gte=lower, created_at__lt=upper)
                    .values_list(TruncDate("created_at", tzinfo=CALENDAR_ZONE)).annotate(count=Count("id")))
-    finishes = completed.filter(actual_finished_at__gte=lower, actual_finished_at__lt=upper).annotate(
-        day=TruncDate("actual_finished_at", tzinfo=CALENDAR_ZONE),
-        clock=TruncTime("actual_finished_at", tzinfo=CALENDAR_ZONE),
+    # Without a real-finish column the last update stands in as completion evidence.
+    finishes = completed.filter(updated_at__gte=lower, updated_at__lt=upper).annotate(
+        day=TruncDate("updated_at", tzinfo=CALENDAR_ZONE),
     )
-    timed = Q(calendar_precision="hour", due_time__gt=time.min)
-    at_end_of_day = Q(clock=time.min, due_date=TruncDate(F("actual_finished_at") - timedelta(seconds=1),
-                                                         tzinfo=CALENDAR_ZONE))
-    uncertain = Q(due_date__isnull=False) & (
-        Q(calendar_precision__isnull=True) | Q(calendar_precision="hour", due_time__isnull=True)
-    ) & (Q(day=F("due_date")) | at_end_of_day)
+    uncertain = Q(due_date=F("day"))
     known = Q(due_date__isnull=False) & ~uncertain
-    on_time = Q(day__lt=F("due_date")) | (Q(day=F("due_date")) & (~timed | Q(clock__lte=F("due_time"))))
-    on_time |= ~timed & at_end_of_day
+    on_time = Q(day__lt=F("due_date"))
     daily = finishes.values("day").annotate(count=Count("id"), measured=Count("id", filter=known),
                                             on_time=Count("id", filter=known & on_time),
                                             uncertain=Count("id", filter=uncertain))
-    recorded = historical_completions(tasks, lower, upper)
     measured = punctual = uncertain_count = 0
     finished_count = 0
+    recorded = {}
     for row in daily:
         recorded[row["day"]] = recorded.get(row["day"], 0) + row["count"]
         finished_count += row["count"]
@@ -165,7 +141,7 @@ def history(tasks, completed, start, end):
         "assessed": measured, "on_time": punctual, "percent": ratio(punctual * 100, measured),
         "without_deadline": finished_count - measured - uncertain_count,
         "uncertain_precision": uncertain_count,
-        "without_finish_evidence": completed.filter(actual_finished_at=None).count(),
+        "without_finish_evidence": completed.filter(updated_at__isnull=True).count(),
     }
 
 

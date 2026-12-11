@@ -33,7 +33,7 @@ class DashboardKpisSerializer(serializers.Serializer):
 class DashboardDaySerializer(serializers.Serializer):
     date = serializers.DateField()
     created = serializers.IntegerField()
-    completed = serializers.IntegerField(help_text="Tareas distintas completadas ese día, por fin real o transición histórica acreditada. Incluye cierres anteriores a una reapertura.")
+    completed = serializers.IntegerField(help_text="Tareas distintas actualizadas ese día en estado terminal. Incluye cierres anteriores a una reapertura.")
 
 
 class DashboardStateSerializer(serializers.Serializer):
@@ -64,12 +64,12 @@ class DashboardWorkloadSerializer(serializers.Serializer):
 
 
 class DashboardDeadlinesSerializer(serializers.Serializer):
-    assessed = serializers.IntegerField(help_text="Tareas actualmente completadas con fin real en el periodo, comparado con su vencimiento registrado.")
+    assessed = serializers.IntegerField(help_text="Tareas actualmente completadas cuya última actualización cae en el periodo, comparado con su vencimiento registrado.")
     on_time = serializers.IntegerField()
     percent = serializers.FloatField(allow_null=True)
     without_deadline = serializers.IntegerField()
-    uncertain_precision = serializers.IntegerField(help_text="Fines cuyo día coincide con el límite y cuya precisión histórica impide determinar la puntualidad.")
-    without_finish_evidence = serializers.IntegerField(help_text="Completadas sin marca de fin real en todo el alcance, excluidas del cálculo de cumplimiento.")
+    uncertain_precision = serializers.IntegerField(help_text="Cierres cuyo día coincide con el límite, donde la marca disponible no permite determinar la puntualidad.")
+    without_finish_evidence = serializers.IntegerField(help_text="Completadas sin marca de actualización en todo el alcance, excluidas del cálculo de cumplimiento.")
 
 
 class DashboardTaskSerializer(serializers.Serializer):
@@ -77,8 +77,6 @@ class DashboardTaskSerializer(serializers.Serializer):
     project_id = serializers.IntegerField()
     name = serializers.CharField()
     due_date = serializers.DateField(allow_null=True)
-    due_time = serializers.TimeField(allow_null=True)
-    calendar_precision = serializers.CharField(allow_null=True)
 
 
 class DashboardQueueSerializer(serializers.Serializer):
