@@ -4,6 +4,7 @@ from apps.organization.models import Area
 from apps.pagination import cursor_page
 from ..models import ProjectMember
 from .access import visible_projects
+from .lifecycle import with_project_assignments
 from .projects import project_snapshots
 
 
@@ -19,7 +20,7 @@ def project_queryset(user, query):
         projects = projects.filter(pk=query["project_id"])
     if "associated" in query:
         projects = projects.filter(has_associated_workers=query["associated"])
-    return projects
+    return with_project_assignments(projects, user)
 
 
 def project_page(user, query):
