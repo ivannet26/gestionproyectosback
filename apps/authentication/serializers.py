@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from decimal import Decimal
 
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as PasswordError
@@ -82,3 +83,50 @@ class PasswordSerializer(TokenSerializer):
 
 class AccountListQuerySerializer(ListQuerySerializer):
     active = serializers.BooleanField(required=False)
+
+
+class MeUpdateSerializer(StrictSerializer):
+    first_names = serializers.CharField(max_length=100, required=False)
+    last_names = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    email = serializers.EmailField(max_length=254, required=False)
+    weekly_hours = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        max_value=Decimal("168"),
+        required=False,
+    )
+    password = serializers.CharField(
+        max_length=1024,
+        trim_whitespace=False,
+        write_only=True,
+        required=False,
+    )
+
+    def validate_first_names(self, value):
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("El nombre es obligatorio.")
+        return cleaned
+
+    def validate_last_names(self, value):
+        return value.strip()
+
+    def validate_email(self, value):
+        email = gmail_address(value)
+        user = self.context.get("user")
+        queryset = Worker.objects.filter(email__iexact=email)
+        if user is not None:
+            queryset = queryset.exclude(pk=user.pk)
+        if queryset.exists():
+            raise serializers.ValidationError(
+                "El correo ya está registrado por otra cuenta. Usa otro correo e intenta de nuevo."
+            )
+        return email
+
+    def validate_password(self, value):
+        try:
+            validate_password(value, user=self.context.get("user"))
+        except PasswordError as error:
+            raise serializers.ValidationError(error.messages) from None
+        return value

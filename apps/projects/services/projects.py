@@ -208,6 +208,9 @@ def update_project(user, project_id, data):
             if end_date is not None and project.start_date and end_date < project.start_date:
                 raise ValidationError({"end_date": "La fecha final no puede ser anterior al inicio"})
             project.end_date = end_date
+        if "worker_contribute" in data:
+            project.worker_create = data["worker_contribute"]
+            project.worker_state = data["worker_contribute"]
         project.updated_at = timezone.now()
         project.save()
     return project_snapshot(project, user, detailed=True)

@@ -81,9 +81,10 @@ class WorkerSerializer(serializers.ModelSerializer):
         sync_areas = "all_areas" in validated_data or "area" in validated_data
         with transaction.atomic():
             instance = Worker.objects.select_for_update().get(pk=instance.pk)
-            for attr, value in validated_data.items():
-                setattr(instance, attr, value)
-            instance.save()
+            if validated_data:
+                for attr, value in validated_data.items():
+                    setattr(instance, attr, value)
+                instance.save(update_fields=list(validated_data.keys()))
             if sync_areas:
                 WorkerArea.objects.filter(worker=instance).delete()
                 if instance.all_areas:

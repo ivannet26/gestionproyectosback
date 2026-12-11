@@ -66,6 +66,7 @@ class ProjectUpdateSerializer(StrictSerializer):
     name = serializers.CharField(max_length=180, required=False, allow_blank=True)
     description = serializers.CharField(max_length=10000, required=False, allow_blank=True, allow_null=True)
     end_date = serializers.DateField(required=False, allow_null=True)
+    worker_contribute = serializers.BooleanField(required=False)
     area_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
         required=False,

@@ -73,7 +73,7 @@ class WorkerViewSet(viewsets.ModelViewSet):
 
     @action(
         detail=False,
-        methods=["post", "patch", "delete"],
+        methods=["patch"],
         url_path=r"me/specialties/(?P<specialty_id>\d+)",
         permission_classes=[IsAuthenticated],
     )
@@ -86,7 +86,7 @@ class WorkerViewSet(viewsets.ModelViewSet):
 
     @action(
         detail=True,
-        methods=["post", "patch", "delete"],
+        methods=["patch"],
         url_path=r"specialties/(?P<specialty_id>\d+)",
     )
     def specialty_detail(self, request, pk=None, specialty_id=None):

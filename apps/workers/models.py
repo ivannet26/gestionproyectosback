@@ -55,10 +55,6 @@ class Worker(AbstractBaseUser):
     objects = TrabajadorManager()
 
     @property
-    def nombre_completo(self):
-        return f"{self.first_names} {self.last_names}".strip()
-
-    @property
     def global_role(self):
         return self.rol
 
@@ -86,9 +82,6 @@ class Worker(AbstractBaseUser):
 
     def __str__(self):
         return f"{self.code} - {self.first_names} {self.last_names}"
-
-
-Trabajador = Worker
 
 
 class WorkerArea(models.Model):

@@ -1,8 +1,6 @@
 from datetime import timedelta
 
 from django.conf import settings
-from django.core.exceptions import ValidationError as DjangoValidationError
-from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
@@ -18,7 +16,6 @@ from rest_framework.views import APIView
 from apps.pagination import ListQuerySerializer
 from apps.workers.models import Worker, WorkerArea
 from apps.workers.services.areas import area_summary
-from apps.workers.validators import gmail_address
 
 from .audit import record_auth_event
 from .mail import DeliveryError, send_link
@@ -36,6 +33,7 @@ from .serializers import (
     EmailSerializer,
     InvitationSerializer,
     LoginSerializer,
+    MeUpdateSerializer,
     PasswordSerializer,
     TokenSerializer,
 )
@@ -176,36 +174,27 @@ def logout_view(request):
 
 
 class MeView(APIView):
+    serializer_class = MeUpdateSerializer
+
     def get(self, request):
         return Response(profile(request.user))
 
     def patch(self, request):
         worker = request.user
-        data = request.data or {}
-        if "first_names" in data:
-            worker.first_names = str(data.get("first_names") or "").strip()
-        if "last_names" in data:
-            worker.last_names = str(data.get("last_names") or "").strip()
-        if "email" in data:
-            try:
-                email = gmail_address(data.get("email"))
-            except DjangoValidationError as error:
-                raise ValidationError({"email": error.messages[0]}) from None
-            if Worker.objects.filter(email__iexact=email).exclude(pk=worker.pk).exists():
-                raise ValidationError({"email": "El correo ya está registrado por otra cuenta. Usa otro correo e intenta de nuevo."})
-            worker.email = email
-        if "weekly_hours" in data:
-            try:
-                hours = Decimal(str(data.get("weekly_hours")))
-            except (InvalidOperation, ValueError, TypeError) as error:
-                raise ValidationError({"weekly_hours": "Horas semanales inválidas."}) from error
-            if hours <= 0 or hours > 168:
-                raise ValidationError({"weekly_hours": "Indica entre 0.01 y 168 horas semanales."})
-            worker.weekly_hours = hours
-        password = data.get("password")
-        if password:
-            worker.set_password(str(password))
-        worker.save()
+        serializer = MeUpdateSerializer(data=request.data, context={"user": worker})
+        serializer.is_valid(raise_exception=True)
+        validated = serializer.validated_data
+        if not validated:
+            return Response(profile(worker))
+        update_fields = []
+        for field in ("first_names", "last_names", "email", "weekly_hours"):
+            if field in validated:
+                setattr(worker, field, validated[field])
+                update_fields.append(field)
+        if "password" in validated:
+            worker.set_password(validated["password"])
+            update_fields.append("password")
+        worker.save(update_fields=update_fields)
         return Response(profile(worker))
 
 
