@@ -11,6 +11,10 @@ def _task_estado_category(estado_by_id, task):
     return estado.categoria if estado is not None else None
 
 
+def completion_percent(completed: int, total: int) -> float:
+    return round((completed / total) * 100, 2) if total else 0.0
+
+
 def project_chart_data(user, project_id, view="all"):
     project = project_for_user(user, project_id)
     tasks = list(
@@ -83,7 +87,7 @@ def project_chart_data(user, project_id, view="all"):
     ]
 
     today = timezone.localdate()
-    completed_tasks = sum(1 for task in tasks if _task_estado_category(estado_by_id, task) == "CERRADO")
+    completed_tasks = category_counts["CERRADO"]
     in_progress_tasks = sum(1 for task in tasks if _task_estado_category(estado_by_id, task) == "ACTIVO")
     not_started_tasks = sum(1 for task in tasks if _task_estado_category(estado_by_id, task) == "NO_INICIADO")
     closed_tasks = completed_tasks
@@ -134,7 +138,7 @@ def project_chart_data(user, project_id, view="all"):
             "not_started_tasks": not_started_tasks,
             "closed_tasks": closed_tasks,
             "overdue_tasks": overdue_tasks,
-            "completion_percent": round((completed_tasks / total) * 100, 2) if total else 0.0,
+            "completion_percent": completion_percent(completed_tasks, total),
             "average_progress": average_progress,
             "estimated_minutes_total": estimated_total,
             "estimated_minutes_completed": estimated_completed,
