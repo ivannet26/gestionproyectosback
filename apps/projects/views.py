@@ -1,10 +1,15 @@
+from django.http import FileResponse
 from django.utils import timezone
-from drf_spectacular.utils import extend_schema
+from django.utils.text import slugify
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.exceptions import ValidationError
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.authentication.security import IsAdministrator
+from apps.exceptions import ApiErrorSerializer
 from apps.organization.services.areas import active_area_options
 from apps.organization.models import Specialty
 
@@ -50,6 +55,8 @@ from .services.access import project_for_user, require_admin, task_for_user, tas
 from .services.charts import project_chart_data
 from .services.dependency_undo import issue_undo
 from .services.favorites import set_project_favorite
+from .services.gantt_export import prepare_gantt_export
+from .services.gantt_pdf import render_gantt_pdf
 from .services.listings import project_area_page, project_page
 from .services.lifecycle import reopen_project, set_project_lifecycle
 from .services.my_work import my_work_page, my_work_priorities, my_work_recent, my_work_summary, my_work_upcoming
@@ -216,6 +223,50 @@ class DashboardStatisticsView(ProjectApiView):
         query = DashboardQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         return Response(DashboardStatisticsSerializer(dashboard_statistics(request.user, query.validated_data)).data)
+
+
+class GanttDownloadRenderer(JSONRenderer):
+    media_type = "application/pdf"
+    format = "pdf"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        renderer_context["response"]["Content-Type"] = "application/json"
+        return super().render(data, accepted_media_type, renderer_context)
+
+
+class ProjectGanttPdfView(ProjectApiView):
+    renderer_classes = (JSONRenderer, GanttDownloadRenderer)
+
+    @extend_schema(
+        summary="Descargar el diagrama de Gantt del proyecto",
+        auth=[{"BearerAuth": []}],
+        parameters=[
+            OpenApiParameter("format", exclude=True),
+            OpenApiParameter("Content-Disposition", location=OpenApiParameter.HEADER, response=[200],
+                             description="Adjunto con el nombre del proyecto y la fecha de generación."),
+        ],
+        responses={
+            (200, "application/pdf"): OpenApiTypes.BINARY,
+            (400, "application/json"): ApiErrorSerializer,
+            (401, "application/json"): ApiErrorSerializer,
+            (403, "application/json"): ApiErrorSerializer,
+            (404, "application/json"): ApiErrorSerializer,
+            (406, "application/json"): ApiErrorSerializer,
+            (500, "application/json"): ApiErrorSerializer,
+            (503, "application/json"): ApiErrorSerializer,
+        },
+    )
+    def get(self, request, project_id):
+        report = prepare_gantt_export(request.user, project_id)
+        today = timezone.localdate()
+        name = slugify(report.project_name).replace("-", "_") or f"proyecto_{project_id}"
+        return FileResponse(
+            render_gantt_pdf(report, today),
+            as_attachment=True,
+            filename=f"Gantt_{name}_{today.isoformat()}.pdf",
+            content_type="application/pdf",
+            headers={"Access-Control-Expose-Headers": "Content-Disposition"},
+        )
 
 
 class ProjectChartsView(ProjectApiView):
