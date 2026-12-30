@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date, timedelta
+from itertools import pairwise
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -10,8 +11,22 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 
 from ..models import Project, ProjectMember, Task, TaskDependency
 from ..services.gantt_export import GanttActivity, GanttDependency, GanttExport
-from ..services.gantt_layout import BOLD, BOTTOM, COLUMNS, LEFT, LINE, SPAN, Period, plan_document
-from ..services.gantt_pdf import render_gantt_pdf
+from ..services.gantt_layout import (
+    BOLD,
+    BOTTOM,
+    COLUMNS,
+    FONT,
+    LEFT,
+    LINE,
+    MISSING,
+    NAME_SIZE,
+    PADDING,
+    SPAN,
+    Period,
+    date_label,
+    plan_document,
+)
+from ..services.gantt_pdf import LABELS, render_gantt_pdf
 from ..services.scheduling import TYPES
 from .test_project_statuses import ProjectApiFixture
 
@@ -35,6 +50,33 @@ def schedule(rows, links=()):
 
 
 class GanttLayoutTests(TestCase):
+    def test_headers_dates_and_duration_fit_with_padding(self):
+        for label, width in zip(LABELS, COLUMNS, strict=True):
+            self.assertLessEqual(stringWidth(label, BOLD, 8), width - 2 * PADDING)
+        for width in COLUMNS[3:5]:
+            self.assertLessEqual(stringWidth(date_label(DAY), FONT, 8), width - 2 * PADDING)
+        self.assertLessEqual(stringWidth(f"{date.max.toordinal()} d", FONT, 8), COLUMNS[2] - 2 * PADDING)
+
+    def test_assignees_start_on_separate_lines_and_missing_values_are_consistent(self):
+        people = ("Ana Isabel Sierra Prado", "José Pérez")
+        report = schedule([activity(1, assignees=people), activity(2)])
+        first, second = plan_document(report).sections[0]
+        self.assertEqual(" ".join(line.strip() for line in first.people), "; ".join(people))
+        self.assertEqual(first.people[-1], people[-1])
+        self.assertGreater(first.height, second.height)
+        for line in first.people:
+            self.assertLessEqual(stringWidth(line, FONT, 8), COLUMNS[5] - 2 * PADDING)
+        self.assertEqual(second.people, [MISSING])
+        self.assertEqual(second.predecessors, [MISSING])
+        self.assertEqual(date_label(None), MISSING)
+
+    def test_single_page_omits_redundant_origin_and_section(self):
+        report = schedule([activity(1), activity(2)], [GanttDependency(1, 2, "1", "2", "FS")])
+        self.assertEqual(plan_document(report).sections[0][1].predecessors, ["1 FS"])
+        with patch("apps.projects.services.gantt_pdf._footer") as footer:
+            render_gantt_pdf(report, DAY)
+        self.assertEqual(footer.call_args.args[2:], (1, ""))
+
     def test_scale_and_inclusive_positions(self):
         first = DAY.toordinal()
         for days, scale in ((1, "day"), (31, "day"), (70, "week"), (366, "month"), (1096, "quarter")):
@@ -44,7 +86,7 @@ class GanttLayoutTests(TestCase):
                 ticks = list(period.ticks(upper))
                 self.assertEqual(ticks[0][0], LEFT)
                 self.assertAlmostEqual(ticks[-1][1], LEFT + SPAN)
-                for a, b in zip(ticks, ticks[1:]):
+                for a, b in pairwise(ticks):
                     self.assertEqual(a[1], b[0])
             self.assertAlmostEqual(period.x(first + 1) - LEFT, SPAN / days)
 
@@ -89,7 +131,9 @@ class GanttLayoutTests(TestCase):
                 self.assertGreaterEqual(row.height, (len(row.name) + len(row.state)) * LINE)
                 if row.task.has_children:
                     for line in row.name:
-                        self.assertLessEqual(stringWidth(line, BOLD, 8.5), COLUMNS[1] - row.indent - 12)
+                        self.assertLessEqual(
+                            stringWidth(line, BOLD, NAME_SIZE), COLUMNS[1] - row.indent - 2 * PADDING,
+                        )
 
     def test_keep_parent_with_first_child_and_reference_other_section(self):
         capacity = len(plan_document(schedule([activity(i) for i in range(1, 60)])).sections[0])
@@ -128,7 +172,7 @@ class GanttLayoutTests(TestCase):
             report = schedule(rows, [GanttDependency(1, 2, "1", "2", kind)])
             with patch("apps.projects.services.gantt_pdf._arrow") as arrow:
                 render_gantt_pdf(report, DAY)
-            arrows = [call.args for call in arrow.call_args_list if call.args[2] > BOTTOM]
+            arrows = [call.args for call in arrow.call_args_list if call.args[1] >= LEFT]
             self.assertEqual(len(arrows), 1)
             args = arrows[0]
             self.assertAlmostEqual(args[1], LEFT + SPAN * (4 / 6 if kind[1] == "S" else 1))

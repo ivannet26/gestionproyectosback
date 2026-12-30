@@ -6,8 +6,30 @@ from reportlab.pdfgen.canvas import Canvas
 
 from .gantt_export import GanttDependency, GanttExport
 from .gantt_layout import (
-    BOLD, BOTTOM, COLUMNS, FONT, GRID, HEADER, HEIGHT, LEFT, LINE, MARGIN, RIGHT, WIDTH,
-    Layout, Period, Row, date_label, plan_document, wrap,
+    BOLD,
+    COLUMNS,
+    FONT,
+    GRID,
+    HEADER,
+    HEIGHT,
+    LEFT,
+    LINE,
+    MARGIN,
+    MISSING,
+    NAME_SIZE,
+    PADDING,
+    RIGHT,
+    STATE_GAP,
+    STATE_OFFSET,
+    TITLE_LINE,
+    TITLE_SIZE,
+    WIDTH,
+    Layout,
+    Period,
+    Row,
+    date_label,
+    plan_document,
+    wrap,
 )
 
 INK = HexColor("#172D40")
@@ -15,8 +37,10 @@ SLATE = HexColor("#465E70")
 TEAL = HexColor("#006F72")
 RED = HexColor("#B83E36")
 RULE = HexColor("#CAD6DD")
-WASH = HexColor("#EFF4F7")
+INNER = HexColor("#E0E8ED")
+WASH = HexColor("#EDF4F6")
 FAINT = HexColor("#F8FAFC")
+LEGEND_SIZE = 8.5
 WHITE = HexColor("#FFFFFF")
 STATES = {
     "NO_INICIADO": ("No iniciado", HexColor("#738294")),
@@ -59,38 +83,52 @@ def _arrow(pdf, x, y, direction, color, size=4):
     pdf.drawPath(path, stroke=0, fill=1)
 
 
-def _heading(pdf, report, layout, today, period, context):
+def _heading(pdf: Canvas, report: GanttExport, layout: Layout, today: date, period: Period | None, context: str):
     top = HEIGHT - MARGIN
-    _text(pdf, MARGIN, top - 9, "GM INGENIEROS Y CONSULTORES", 9, BOLD, TEAL)
+    _text(pdf, MARGIN, top - 8, "GM INGENIEROS Y CONSULTORES", 9, BOLD, TEAL)
+    _text(pdf, RIGHT, top - 8, f"Generado el {date_label(today)}", 9, FONT, SLATE, "right")
     for i, line in enumerate(layout.title):
-        _text(pdf, MARGIN, top - 32 - i * 18, line, 15, BOLD)
-    _text(pdf, RIGHT, top - 16, "Diagrama de Gantt", 17, BOLD, INK, "right")
-    _text(pdf, RIGHT, top - 33, f"Generado el {date_label(today)}", 9, FONT, SLATE, "right")
-    y = layout.top + HEADER + 19
-    advance = "-" if report.gantt_percent is None else f"{report.gantt_percent} %"
-    for x, label, value in (
-        (0, "Inicio", date_label(report.project_start)),
-        (114, "Fin", date_label(report.project_end)),
-        (220, "Avance", advance),
-        (322, "Actividades", str(report.total_tasks)),
+        _text(pdf, MARGIN, top - 29 - i * TITLE_LINE, line, TITLE_SIZE, BOLD)
+    _text(pdf, RIGHT, top - 29, "Diagrama de Gantt", TITLE_SIZE, BOLD, INK, "right")
+
+    table = layout.top + HEADER
+    _line(pdf, MARGIN, table + 32, RIGHT, table + 32)
+    y = table + (19 if context else 13)
+    advance = MISSING if report.gantt_percent is None else f"{report.gantt_percent} %"
+    x = MARGIN
+    for label, value in (
+        ("Inicio del proyecto", date_label(report.project_start)),
+        ("Fin del proyecto", date_label(report.project_end)),
+        ("Avance", advance),
+        ("Actividades", str(report.total_tasks)),
     ):
-        _text(pdf, MARGIN + x, y, label, 9, FONT, SLATE)
-        offset = pdf.stringWidth(label, FONT, 9) + 6
-        _text(pdf, MARGIN + x + offset, y, value, 9, BOLD)
+        _text(pdf, x, y, label, 8.5, FONT, SLATE)
+        x += pdf.stringWidth(label, FONT, 8.5) + 7
+        _text(pdf, x, y, value, 9, BOLD)
+        x += pdf.stringWidth(value, BOLD, 9) + 26
     if period:
-        _text(pdf, RIGHT, y, f"Período   {period.label}", 9, BOLD, TEAL, "right")
+        label = period.label
+        _text(pdf, RIGHT, y, label, 9, BOLD, TEAL, "right")
+        _text(pdf, RIGHT - pdf.stringWidth(label, BOLD, 9) - 7, y,
+              "Período representado", 8.5, FONT, SLATE, "right")
     if context:
-        _text(pdf, MARGIN, y - 13, context, 8, FONT, TEAL)
+        _text(pdf, MARGIN, table + 6, context, 8, FONT, TEAL)
+
+
+def _column_position(column: int, x: float) -> tuple[float, str]:
+    if column in (2, 3, 4):
+        return x + COLUMNS[column] / 2, "center"
+    return x + PADDING, "left"
 
 
 def _grid(pdf: Canvas, top: float, bottom: float, period: Period | None):
     _fill(pdf, MARGIN, top, GRID - MARGIN, HEADER, INK)
     x = MARGIN
-    for label, width in zip(LABELS, COLUMNS):
-        _text(pdf, x + 4, top + 15, label, 8, BOLD, WHITE)
-        if x != MARGIN:
-            _line(pdf, x, bottom, x, top)
-        x += width
+    for column, label in enumerate(LABELS):
+        anchor, align = _column_position(column, x)
+        _text(pdf, anchor, top + HEADER / 2 - 3, label, 8, BOLD, WHITE, align)
+        _line(pdf, x, bottom, x, top, INNER if column else RULE)
+        x += COLUMNS[column]
     _fill(pdf, GRID, top, RIGHT - GRID, HEADER, WASH)
     if period:
         for upper in (True, False):
@@ -98,7 +136,7 @@ def _grid(pdf: Canvas, top: float, bottom: float, period: Period | None):
             font = BOLD if upper else FONT
             for x, end, label in period.ticks(upper):
                 if x > LEFT:
-                    _line(pdf, x, bottom if not upper else y, x, y + HEADER / 2)
+                    _line(pdf, x, bottom if not upper else y, x, y + HEADER / 2, RULE if upper else INNER)
                 if upper and pdf.stringWidth(label, font, 8) + 2 > end - x:
                     label = label.split()[0]
                 if pdf.stringWidth(label, font, 8) + 2 <= end - x:
@@ -115,32 +153,44 @@ def _state(task):
     return STATES.get(task.category, STATES[None])
 
 
+def _activity(pdf: Canvas, row: Row, left: float):
+    font = BOLD if row.task.has_children else FONT
+    lines = len(row.name) + len(row.state)
+    y = row.center + ((lines - 1) * LINE + STATE_GAP) / 2 - 3
+    for line in row.name:
+        _text(pdf, left, y, line, NAME_SIZE, font)
+        y -= LINE
+    y -= STATE_GAP
+    pdf.setFillColor(_state(row.task)[1])
+    pdf.circle(left + 2.5, y + 3, 2.2, stroke=0, fill=1)
+    for line in row.state:
+        _text(pdf, left + STATE_OFFSET, y, line, color=SLATE)
+        y -= LINE
+
+
 def _cells(pdf: Canvas, row: Row):
     task = row.task
     days = task.duration_days
-    duration = f"{days} d" if days else "-"
+    duration = f"{days} d" if days else MISSING
     cells = (
-        row.code, row.name + row.state, [duration], [date_label(task.start_date)],
+        row.code, None, [duration], [date_label(task.start_date)],
         [date_label(task.due_date)], row.people, row.predecessors,
     )
     x = MARGIN
     for column, lines in enumerate(cells):
-        y = row.center + (len(lines) - 1) * LINE / 2 - 3
-        for i, line in enumerate(lines):
-            if column == 1:
-                left = x + 5 + row.indent
-                if i < len(row.name):
-                    _text(pdf, left, y, line, 8.5, BOLD if task.has_children else FONT)
-                else:
-                    if i == len(row.name):
-                        pdf.setFillColor(_state(task)[1])
-                        pdf.circle(left + 2.5, y + 3, 2.4, stroke=0, fill=1)
-                    _text(pdf, left + 9, y, line, 8, FONT, SLATE)
-            else:
-                _text(pdf, x + 4, y, line, color=TEAL if column == 0 else INK)
-            y -= LINE
+        anchor, align = _column_position(column, x)
         x += COLUMNS[column]
-    _line(pdf, MARGIN, row.center - row.height / 2, RIGHT, row.center - row.height / 2)
+        if lines is None:
+            _activity(pdf, row, anchor + row.indent)
+            continue
+        y = row.center + (len(lines) - 1) * LINE / 2 - 3
+        font = BOLD if column == 0 and task.has_children else FONT
+        for line in lines:
+            color = SLATE if line == MISSING else TEAL if column == 0 else INK
+            _text(pdf, anchor, y, line, font=font, color=color, align=align)
+            y -= LINE
+    bottom = row.center - row.height / 2
+    _line(pdf, MARGIN, bottom, RIGHT, bottom, INNER)
 
 
 def _bar(pdf: Canvas, period: Period, row: Row):
@@ -202,40 +252,48 @@ def _connector(pdf, link: GanttDependency, rows, indices, bars):
 
 
 def _legend(pdf, rows, connected, continued, today, legacy, parent_bar):
-    x, y = MARGIN, BOTTOM - 18
+    x = MARGIN
+    y = rows[-1].center - rows[-1].height / 2 - 16
+
+    def item(label: str, offset: float = 20):
+        nonlocal x
+        _text(pdf, x + offset, y - 3, label, LEGEND_SIZE, FONT, SLATE)
+        x += offset + pdf.stringWidth(label, FONT, LEGEND_SIZE) + 18
+
     used = {_state(row.task)[0] for row in rows}
     for label, color in STATES.values():
         if label in used:
-            _fill(pdf, x, y - 3, 12, 6, color)
-            _text(pdf, x + 17, y - 3, label)
-            x += 34 + pdf.stringWidth(label, FONT, 8)
+            _fill(pdf, x, y - 3, 14, 6, color)
+            item(label)
+    if parent_bar or connected or continued or today:
+        _line(pdf, x - 2, y - 5, x - 2, y + 5)
+        x += 16
     if parent_bar:
         _fill(pdf, x, y, 14, 3, INK)
         for edge in (x, x + 14):
             _line(pdf, edge, y, edge, y - 3, INK, 1.5)
-        _text(pdf, x + 19, y - 3, "Con subtareas")
-        x += 96
+        item("Con subtareas")
     if connected:
         _line(pdf, x, y, x + 15, y, SLATE, 0.8)
         _arrow(pdf, x + 15, y, 1, SLATE)
-        _text(pdf, x + 20, y - 3, "Dependencia")
-        x += 92
+        item("Dependencia", 21)
     if continued:
         _arrow(pdf, x + 5, y, 1, SLATE, 5)
-        _text(pdf, x + 12, y - 3, "Continuación")
-        x += 84
+        item("Continuación", 12)
     if today:
         _line(pdf, x, y - 5, x, y + 5, RED, 1)
-        _text(pdf, x + 6, y - 3, "Hoy")
-        x += 42
+        item("Hoy", 7)
     if legacy:
-        _text(pdf, x, y - 3, "s/t = sin tipo")
-        x += 74
+        item("s/t = sin tipo", 0)
     if any(cell[0].startswith("[") for row in rows for cell in (row.code, row.people, row.predecessors)):
-        _text(pdf, x, y - 3, "[n] Ver referencias al final")
-    if any(row.predecessors != ["-"] for row in rows):
-        _text(pdf, RIGHT, y - 3, "Predecesoras: EDT, tipo (S = inicio, F = fin) y página de origen",
-              8, FONT, SLATE, "right")
+        item("[n] Ver referencias al final", 0)
+    if any(row.predecessors != [MISSING] for row in rows):
+        help_text = "Predecesoras: EDT y tipo (S = inicio, F = fin)"
+        if any(row.link_note is not None or any("p." in line for line in row.predecessors) for row in rows):
+            help_text += " · p. = página de origen"
+        if x + pdf.stringWidth(help_text, FONT, LEGEND_SIZE) > RIGHT:
+            y -= 12
+        _text(pdf, RIGHT, y - 3, help_text, LEGEND_SIZE, FONT, SLATE, "right")
 
 
 def _footer(pdf, layout, page, section):
@@ -243,10 +301,11 @@ def _footer(pdf, layout, page, section):
     _line(pdf, MARGIN, y + 12, RIGHT, y + 12)
     name = layout.title[0]
     if len(layout.title) > 1:
-        name += "..."
-    _text(pdf, MARGIN, y, name, 8, FONT, SLATE)
-    _text(pdf, RIGHT - 125, y, section, 8, FONT, SLATE, "right")
-    _text(pdf, RIGHT, y, f"Página {page} de {layout.pages}", 8, BOLD, INK, "right")
+        name += "…"
+    _text(pdf, MARGIN, y, name, 8.5, FONT, SLATE)
+    if section:
+        _text(pdf, RIGHT - 115, y, section, 8.5, FONT, SLATE, "right")
+    _text(pdf, RIGHT, y, f"Página {page} de {layout.pages}", 8.5, BOLD, INK, "right")
     pdf.showPage()
 
 
@@ -286,6 +345,7 @@ def _schedule(pdf, layout: Layout, rows, period, page, today, legacy):
     connected = False
     for link in layout.connectors.get(page, ()):
         connected |= _connector(pdf, link, rows, indices, bars)
+    _line(pdf, MARGIN, bottom, RIGHT, bottom, RULE, 0.7)
     _legend(pdf, rows, connected, continued, current, legacy, parent_bar)
 
 
@@ -309,10 +369,12 @@ def render_gantt_pdf(report: GanttExport, today: date) -> BytesIO:
             page += 1
             _heading(pdf, report, layout, today, period, context)
             _schedule(pdf, layout, rows, period, page, today, has_legacy)
-            section = f"Sección {i} de {len(layout.sections)}"
+            parts = []
+            if len(layout.sections) > 1:
+                parts.append(f"Sección {i} de {len(layout.sections)}")
             if len(layout.periods) > 1:
-                section += f"     /     Período {j} de {len(layout.periods)}"
-            _footer(pdf, layout, page, section)
+                parts.append(f"Período {j} de {len(layout.periods)}")
+            _footer(pdf, layout, page, "   /   ".join(parts))
     for i, lines in enumerate(layout.notes, 1):
         page += 1
         _heading(pdf, report, layout, today, None, "")

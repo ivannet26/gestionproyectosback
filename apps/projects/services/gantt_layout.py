@@ -17,13 +17,20 @@ from .gantt_export import GanttActivity, GanttDependency, GanttExport
 WIDTH, HEIGHT = landscape(A3)
 MARGIN = 26
 RIGHT = WIDTH - MARGIN
-COLUMNS = (48, 157, 48, 55, 55, 88, 72)
+COLUMNS = (40, 184, 56, 60, 60, 98, 74)
+PADDING = 6
 GRID = MARGIN + sum(COLUMNS)
 LEFT = GRID + 9
 SPAN = RIGHT - 9 - LEFT
-BOTTOM = 64
+BOTTOM = 70
 HEADER = 36
 LINE = 10.5
+STATE_GAP = 2
+STATE_OFFSET = 9
+NAME_SIZE = 9
+TITLE_SIZE = 16
+TITLE_LINE = 19
+MISSING = "—"
 FONT = "Vera"
 BOLD = "VeraBold"
 FONTS = Path(reportlab.__file__).parent / "fonts"
@@ -45,6 +52,9 @@ def wrap(text: str, width: float, font: str = FONT, size: float = 8, limit: int 
             lines.append(line)
             if limit and len(lines) >= limit:
                 return lines
+            if stringWidth(word, font, size) <= width:
+                line = word
+                continue
         line = ""
         used = 0
         for char in word:
@@ -63,7 +73,7 @@ def wrap(text: str, width: float, font: str = FONT, size: float = 8, limit: int 
 
 
 def date_label(value: date | None) -> str:
-    return value.strftime("%d/%m/%Y") if value else "-"
+    return value.strftime("%d/%m/%Y") if value else MISSING
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +86,7 @@ class Period:
 
     @property
     def label(self) -> str:
-        return " - ".join(date_label(date.fromordinal(day)) for day in (self.start, self.end))
+        return " – ".join(date_label(date.fromordinal(day)) for day in (self.start, self.end))
 
     @property
     def scale(self) -> str:
@@ -159,24 +169,36 @@ class Layout:
 
 
 def _row(task: GanttActivity, predecessors: str, notes: list[tuple[str, str]]) -> Row:
-    def cell(value: str, column: int, label: str) -> list[str]:
-        lines = wrap(value, COLUMNS[column] - 8, limit=6)
-        if len(lines) <= 5:
-            return lines
-        notes.append((label, value))
-        return [f"[{len(notes)}]"]
+    def cell(values: tuple[str, ...], column: int, label: str, font: str = FONT) -> list[str]:
+        lines = []
+        width = COLUMNS[column] - 2 * PADDING
+        continuation = "  " if len(values) > 1 else ""
+        if continuation:
+            width -= stringWidth(continuation, font, 8)
+        for i, value in enumerate(values):
+            if i < len(values) - 1:
+                value += ";"
+            parts = wrap(value, width, font, limit=6 - len(lines))
+            if parts:
+                lines.append(parts[0])
+                lines.extend(continuation + part for part in parts[1:])
+            if len(lines) > 5:
+                notes.append((label, "; ".join(values)))
+                return [f"[{len(notes)}]"]
+        return lines or [MISSING]
 
-    indent = min(task.depth * 8, 48)
+    indent = min(task.depth * 9, 45)
     font = BOLD if task.has_children else FONT
-    width = COLUMNS[1] - 12 - indent
-    name = wrap(task.name, width, font, 8.5)
-    state = wrap(task.state_name, width - 9)
-    code = cell(task.wbs, 0, "EDT")
-    people = cell("; ".join(task.assignees) or "-", 5, "Responsables")
+    width = COLUMNS[1] - 2 * PADDING - indent
+    name = wrap(task.name, width, font, NAME_SIZE)
+    state = wrap(task.state_name, width - STATE_OFFSET)
+    code = cell((task.wbs,), 0, "EDT", font)
+    people = cell(task.assignees, 5, "Responsables")
     index = len(notes)
-    links = cell(predecessors or "-", 6, "Predecesoras")
-    lines = max(len(name) + len(state), len(code), len(people), len(links))
-    return Row(task, code, name, state, people, links, indent, lines * LINE + 8,
+    links = cell((predecessors,), 6, "Predecesoras")
+    activity_height = (len(name) + len(state)) * LINE + STATE_GAP
+    height = max(activity_height, max(len(code), len(people), len(links)) * LINE) + 8
+    return Row(task, code, name, state, people, links, indent, height,
                link_note=index if len(notes) > index else None)
 
 
@@ -196,12 +218,15 @@ def _sections(rows: list[Row], top: float) -> list[list[Row]]:
     return sections
 
 
-def _references(links: list[GanttDependency], pages: dict[int, int] | None = None) -> str:
+def _references(
+    links: list[GanttDependency], pages: dict[int, int] | None = None, local_page: int | None = None,
+) -> str:
     entries = []
     for link in links:
         page = pages[link.predecessor_id] if pages else MAX_PAGES
         kind = link.dependency_type or "s/t"
-        entries.append(f"{link.predecessor_wbs} {kind} p.{page}")
+        suffix = "" if page == local_page else f" p.{page}"
+        entries.append(f"{link.predecessor_wbs} {kind}{suffix}")
     return "; ".join(entries)
 
 
@@ -221,8 +246,8 @@ def _appendix(notes: list[tuple[str, str]], top: float) -> list[list[str]]:
 
 
 def plan_document(report: GanttExport) -> Layout:
-    title = wrap(report.project_name, RIGHT - MARGIN - 260, BOLD, 15)
-    top = HEIGHT - MARGIN - 61 - len(title) * 18 - HEADER
+    title = wrap(report.project_name, RIGHT - MARGIN - 260, BOLD, TITLE_SIZE)
+    top = HEIGHT - MARGIN - 52 - len(title) * TITLE_LINE - HEADER
     windows = periods(report)
     incoming = defaultdict(list)
     degree = Counter()
@@ -263,11 +288,11 @@ def plan_document(report: GanttExport) -> Layout:
                     and max(degree[source], degree[task_id]) <= 3
                     and page == page_for(task_id, kind[1])):
                 connectors[page].append(link)
-        text = _references(links, pages)
         if row.link_note is not None:
-            notes[row.link_note] = ("Predecesoras", text)
+            notes[row.link_note] = ("Predecesoras", _references(links, pages))
         else:
-            row.predecessors = wrap(text, COLUMNS[6] - 8)
+            local_page = page_base[task_id] if len(windows) == 1 else None
+            row.predecessors = wrap(_references(links, pages, local_page), COLUMNS[6] - 2 * PADDING)
 
     layout = Layout(title, top, windows, sections, connectors, _appendix(notes, top))
     if layout.pages > MAX_PAGES:
