@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import date
 from io import BytesIO
 
@@ -41,6 +42,11 @@ INNER = HexColor("#E0E8ED")
 WASH = HexColor("#EDF4F6")
 FAINT = HexColor("#F8FAFC")
 LEGEND_SIZE = 8.5
+BAR_HEIGHT = 9
+MIN_BAR = 1.6
+ARROW_GAP = 1.5
+ELBOW = 7
+LINK_WIDTH = 0.9
 WHITE = HexColor("#FFFFFF")
 STATES = {
     "NO_INICIADO": ("No iniciado", HexColor("#738294")),
@@ -131,16 +137,24 @@ def _grid(pdf: Canvas, top: float, bottom: float, period: Period | None):
         x += COLUMNS[column]
     _fill(pdf, GRID, top, RIGHT - GRID, HEADER, WASH)
     if period:
+        band = HEADER / 2
+        _fill(pdf, GRID, top, RIGHT - GRID, band, FAINT)
         for upper in (True, False):
-            y = top + (HEADER / 2 if upper else 0)
+            y = top + (band if upper else 0)
             font = BOLD if upper else FONT
+            size = 9 if upper else 8
             for x, end, label in period.ticks(upper):
                 if x > LEFT:
-                    _line(pdf, x, bottom if not upper else y, x, y + HEADER / 2, RULE if upper else INNER)
-                if upper and pdf.stringWidth(label, font, 8) + 2 > end - x:
+                    if upper:
+                        _line(pdf, x, y, x, y + band, RULE, 0.65)
+                        _line(pdf, x, bottom, x, top, RULE, 0.65)
+                    else:
+                        _line(pdf, x, bottom, x, y + band, INNER, 0.35)
+                if upper and pdf.stringWidth(label, font, size) + 3 > end - x:
                     label = label.split()[0]
-                if pdf.stringWidth(label, font, 8) + 2 <= end - x:
-                    _text(pdf, (x + end) / 2, y + 6, label, 8, font, INK, "center")
+                if pdf.stringWidth(label, font, size) + 2 <= end - x:
+                    _text(pdf, (x + end) / 2, y + band / 2 - size * 0.36, label,
+                          size, font, INK if upper else SLATE, "center")
         _line(pdf, GRID, top + HEADER / 2, RIGHT, top + HEADER / 2)
     else:
         _text(pdf, GRID + 12, top + 15, "Sin fechas de actividad", 9, BOLD, SLATE)
@@ -193,6 +207,18 @@ def _cells(pdf: Canvas, row: Row):
     _line(pdf, MARGIN, bottom, RIGHT, bottom, INNER)
 
 
+def _summary_bar(pdf: Canvas, x: float, stop: float, y: float, color):
+    cap = min(4, (stop - x) / 2)
+    path = pdf.beginPath()
+    path.moveTo(x, y + 4)
+    for point in ((stop, y + 4), (stop, y - 5), (stop - cap, y),
+                  (x + cap, y), (x, y - 5)):
+        path.lineTo(*point)
+    path.close()
+    pdf.setFillColor(color)
+    pdf.drawPath(path, stroke=0, fill=1)
+
+
 def _bar(pdf: Canvas, period: Period, row: Row):
     task = row.task
     if not task.duration_days:
@@ -205,13 +231,14 @@ def _bar(pdf: Canvas, period: Period, row: Row):
     color = _state(task)[1]
     y = row.center
     if task.has_children:
-        _fill(pdf, x, y, stop - x, 4, color)
-        for edge in (x, stop):
-            _line(pdf, edge, y, edge, y - 4, color, 1.6)
-    else:
-        _fill(pdf, x, y - 4, stop - x, 8, color)
-    if stop - x < 1.5:
-        _line(pdf, (x + stop) / 2, y - 4, (x + stop) / 2, y + 4, color, 1.5)
+        _summary_bar(pdf, x, stop, y, color)
+    elif stop - x >= MIN_BAR:
+        pdf.setFillColor(color)
+        pdf.roundRect(x, y - BAR_HEIGHT / 2, stop - x, BAR_HEIGHT,
+                      min(1.4, (stop - x) / 3), stroke=0, fill=1)
+    if stop - x < MIN_BAR:
+        middle = (x + stop) / 2
+        _line(pdf, middle, y - BAR_HEIGHT / 2, middle, y + BAR_HEIGHT / 2, color, MIN_BAR)
     if start < period.start:
         _arrow(pdf, x - 6, y, -1, color, 5)
     if end > period.end:
@@ -219,7 +246,7 @@ def _bar(pdf: Canvas, period: Period, row: Row):
     return x, stop
 
 
-def _connector(pdf, link: GanttDependency, rows, indices, bars):
+def _connector(pdf, link: GanttDependency, rows, indices, bars, lanes, offsets):
     source, target = indices[link.predecessor_id], indices[link.successor_id]
     if abs(source - target) > 8:
         return False
@@ -227,27 +254,54 @@ def _connector(pdf, link: GanttDependency, rows, indices, bars):
     first, last = link.dependency_type
     x1 = bars[source][first == "F"]
     x2 = bars[target][last == "F"]
-    y1, y2 = origin.center, destination.center
-    sign = 1 if y2 > y1 else -1
-    exit_x = x1 + (6 if first == "F" else -6)
-    entry_x = x2 + (6 if last == "F" else -6)
-    exit_y = y1 + sign * origin.height / 2
-    entry_y = y2 - sign * destination.height / 2
+    y1 = origin.center + offsets[source, first]
+    y2 = destination.center + offsets[target, last]
+    outward = 1 if first == "F" else -1
+    approach = 1 if last == "S" else -1
+    exit_x = x1 + outward * ELBOW
+    entry_x = x2 - approach * ELBOW
     low, high = sorted((source, target))
     obstacles = [bar for bar in bars[low + 1:high] if bar]
-    lanes = (exit_x, entry_x, (exit_x + entry_x) / 2)
-    lane = next((x for x in lanes if all(x < a - 2 or x > b + 2 for a, b in obstacles)), None)
-    if lane is None:
+    occupied = [x for i in range(low, high) for x in lanes.get(i, ())]
+    if first == last:
+        preferred = max(exit_x, entry_x) if first == "F" else min(exit_x, entry_x)
+    else:
+        preferred = (exit_x + entry_x) / 2
+    candidates = (preferred, preferred + 4 * outward, preferred - 4 * outward, exit_x, entry_x)
+    clear = [x for x in candidates if GRID + 1 <= x <= RIGHT - 1
+             and all(x <= a - ELBOW or x >= b + ELBOW for a, b in obstacles)]
+    if not clear:
         return False
+    offsets[source, first] += 4
+    offsets[target, last] += 4
+    lane = next((x for x in clear if all(abs(x - other) >= 3 for other in occupied)), clear[0])
+    for i in range(low, high):
+        lanes.setdefault(i, []).append(lane)
+
+    sign = 1 if y2 > y1 else -1
+    exit_y = origin.center + sign * (origin.height / 2 - 4)
+    entry_y = destination.center - sign * (destination.height / 2 - 4)
+    tip = x2 - approach * ARROW_GAP
     path = pdf.beginPath()
     path.moveTo(x1, y1)
-    for x, y in ((exit_x, y1), (exit_x, exit_y), (lane, exit_y), (lane, entry_y),
-                 (entry_x, entry_y), (entry_x, y2), (x2, y2)):
-        path.lineTo(x, y)
+    if (lane - x1) * outward >= ELBOW and (x2 - lane) * approach >= ELBOW:
+        path.lineTo(lane, y1)
+        path.lineTo(lane, y2)
+    else:
+        path.lineTo(exit_x, y1)
+        path.lineTo(exit_x, exit_y)
+        if high - low > 1:
+            path.lineTo(lane, exit_y)
+            path.lineTo(lane, entry_y)
+        else:
+            entry_y = exit_y
+        path.lineTo(entry_x, entry_y)
+        path.lineTo(entry_x, y2)
+    path.lineTo(tip, y2)
     pdf.setStrokeColor(SLATE)
-    pdf.setLineWidth(0.8)
+    pdf.setLineWidth(LINK_WIDTH)
     pdf.drawPath(path)
-    _arrow(pdf, x2, y2, 1 if last == "S" else -1, SLATE)
+    _arrow(pdf, tip, y2, approach, SLATE, 3)
     return True
 
 
@@ -269,12 +323,10 @@ def _legend(pdf, rows, connected, continued, today, legacy, parent_bar):
         _line(pdf, x - 2, y - 5, x - 2, y + 5)
         x += 16
     if parent_bar:
-        _fill(pdf, x, y, 14, 3, INK)
-        for edge in (x, x + 14):
-            _line(pdf, edge, y, edge, y - 3, INK, 1.5)
+        _summary_bar(pdf, x, x + 14, y, INK)
         item("Con subtareas")
     if connected:
-        _line(pdf, x, y, x + 15, y, SLATE, 0.8)
+        _line(pdf, x, y, x + 15, y, SLATE, LINK_WIDTH)
         _arrow(pdf, x + 15, y, 1, SLATE)
         item("Dependencia", 21)
     if continued:
@@ -343,8 +395,15 @@ def _schedule(pdf, layout: Layout, rows, period, page, today, legacy):
             )
     indices = {row.task.id: i for i, row in enumerate(rows)}
     connected = False
-    for link in layout.connectors.get(page, ()):
-        connected |= _connector(pdf, link, rows, indices, bars)
+    lanes = {}
+    links = layout.connectors.get(page, ())
+    counts = Counter()
+    for link in links:
+        counts[indices[link.predecessor_id], link.dependency_type[0]] += 1
+        counts[indices[link.successor_id], link.dependency_type[1]] += 1
+    offsets = {key: -2 * (count - 1) for key, count in counts.items()}
+    for link in links:
+        connected |= _connector(pdf, link, rows, indices, bars, lanes, offsets)
     _line(pdf, MARGIN, bottom, RIGHT, bottom, RULE, 0.7)
     _legend(pdf, rows, connected, continued, current, legacy, parent_bar)
 

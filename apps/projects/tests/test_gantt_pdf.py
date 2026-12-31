@@ -26,7 +26,7 @@ from ..services.gantt_layout import (
     date_label,
     plan_document,
 )
-from ..services.gantt_pdf import LABELS, render_gantt_pdf
+from ..services.gantt_pdf import ARROW_GAP, LABELS, _bar, render_gantt_pdf
 from ..services.scheduling import TYPES
 from .test_project_statuses import ProjectApiFixture
 
@@ -175,8 +175,30 @@ class GanttLayoutTests(TestCase):
             arrows = [call.args for call in arrow.call_args_list if call.args[1] >= LEFT]
             self.assertEqual(len(arrows), 1)
             args = arrows[0]
-            self.assertAlmostEqual(args[1], LEFT + SPAN * (4 / 6 if kind[1] == "S" else 1))
+            self.assertAlmostEqual(args[1] + args[3] * ARROW_GAP, LEFT + SPAN * (4 / 6 if kind[1] == "S" else 1))
             self.assertEqual(args[3], 1 if kind[1] == "S" else -1)
+
+    def test_shared_finish_arrows_have_distinct_positions(self):
+        rows = [activity(i) for i in range(1, 4)]
+        links = [GanttDependency(i, 3, str(i), "3", "FF") for i in (1, 2)]
+        report = schedule(rows, links)
+        with patch("apps.projects.services.gantt_pdf._arrow") as arrow:
+            render_gantt_pdf(report, DAY)
+        tips = [c.args for c in arrow.call_args_list if c.args[1] >= LEFT]
+        self.assertEqual(len(tips), 2)
+        self.assertNotEqual(tips[0][2], tips[1][2])
+        for tip in tips:
+            self.assertAlmostEqual(tip[1], LEFT + SPAN + ARROW_GAP)
+
+    def test_minimum_mark_preserves_exact_endpoints_and_skips_incomplete_dates(self):
+        start = DAY.toordinal()
+        period = Period(start, start + 1460)
+        rows = plan_document(schedule([activity(1), activity(2, due_date=None)])).sections[0]
+        with patch("apps.projects.services.gantt_pdf._line") as mark:
+            self.assertEqual(_bar(None, period, rows[0]), (LEFT, period.x(start + 1)))
+            self.assertIsNone(_bar(None, period, rows[1]))
+        mark.assert_called_once()
+        self.assertAlmostEqual(mark.call_args.args[1], period.x(start + 0.5))
 
     def test_parallel_downloads_have_independent_buffers(self):
         def generate(number):
